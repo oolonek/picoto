@@ -32,6 +32,16 @@ This option requires a directory input; only listed files are processed, using t
 
 A file or recursively searched directory is accepted. Directory subpaths are mirrored beneath the output directory; only `.mzXML` and `.mzML` files are processed. Output names for `run.mzXML` are `run_sirius.mgf` (default, paired MS1+MS2), `run_ms2.mgf` (`--mode ms2` or `--mode both`), `run_feature_list.tsv` (accepted features only, always), and `run_features.tsv` (acceptance/rejection audit, always). `--mode ms2` produces MS2-only MGF rather than the paired file. Existing outputs for a selected mode are replaced after successful per-file processing; outputs from previously selected modes are left untouched. A file failure does not prevent other files completing, but the batch exits nonzero. Jobs bound simultaneous file processing (`--jobs 4` by default). A terminal progress bar and per-file feature counts are displayed.
 
+Mixed-detector `mzML` files can contain wavelength spectra anywhere in the spectrum list. Picoto uses the measurement axis and spectrum type to distinguish them. A vendor scan ID alone does not identify the detector.
+
+| Spectrum list input | Processing |
+| --- | --- |
+| A mass spectrum type, an m/z array or a nonzero MS level | Require a centroided MS1 or MS2 spectrum and read its peaks. |
+| A wavelength spectrum type or wavelength array, with none of the mass evidence above | Count the record and skip its signal arrays without decoding them. |
+| An unidentified record with no MS level | Reject the file. |
+| An XML parsing error or a missing scan ID | Reject the file. |
+| End of the spectrum list | Check the number of parsed records against the declared total, including optical records. |
+
 The feature list defaults to `feature_id`, `mz`, `rt_seconds`, `peak_height`, `peak_area`, `isotope_peaks`, and `quality_score`. IDs match the accepted audit rows and MGF feature IDs. Height is the apex MS1 intensity; area is the trapezoidal integral of the traced MS1 intensity over retention time (intensity·seconds), **not** a MZmine area. `isotope_peaks` counts observed +1/+2/+3 isotope peaks at the apex (not the monoisotopic peak); `quality_score` is the detector's ranking heuristic, `ln(1 + apex / max(minimum traced intensity, 1)) × (1 + 0.2 × isotope_peaks)`, not a probability or identification confidence. The audit prints this score to three decimals, whereas the feature list retains full precision. MZmine reference tables use minutes for RT and a different peak-picker, so neither coordinates nor areas need match exactly. Add `--metrics data-points,fwhm` to include `ms1_data_points` (number of traced MS1 scans) and `fwhm_seconds` (linearly interpolated width at half height above the trace minimum). Either metric may be requested alone; FWHM is blank if either half-height crossing is absent. Collecting FWHM retains time/intensity samples for active traces, increasing memory use; without it only trace summaries are kept.
 
 ```sh
