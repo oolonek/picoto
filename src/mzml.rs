@@ -4,8 +4,10 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use mzdata::io::DetailLevel;
 use mzdata::io::mzml::{MzMLParserError, MzMLParserState, MzMLReader};
-use mzdata::meta::MSDataFileMetadata;
-use mzdata::spectrum::{IsolationWindowState, MultiLayerSpectrum, ScanPolarity, SignalContinuity};
+use mzdata::meta::{MSDataFileMetadata, SpectrumType};
+use mzdata::spectrum::{
+    ArrayType, IsolationWindowState, MultiLayerSpectrum, ScanPolarity, SignalContinuity,
+};
 
 use crate::spectrum::{Peak, Precursor, Sink, Spectrum};
 
@@ -30,8 +32,15 @@ pub fn read(path: &Path, sink: &mut Sink<'_>) -> Result<()> {
         let mut scan = MultiLayerSpectrum::default();
         match reader.read_into(&mut scan) {
             Ok(_) => {
-                sink(convert(scan).with_context(|| format!("reading {}", path.display()))?)?;
+                ensure!(
+                    !scan.description.id.is_empty(),
+                    "mzML spectrum has no scan ID in {}",
+                    path.display()
+                );
                 seen += 1;
+                if !is_wavelength_spectrum(&scan) {
+                    sink(convert(scan).with_context(|| format!("reading {}", path.display()))?)?;
+                }
             }
             Err(MzMLParserError::EOF) if reader.state == MzMLParserState::EOF => break,
             Err(err) => {
@@ -49,10 +58,32 @@ pub fn read(path: &Path, sink: &mut Sink<'_>) -> Result<()> {
     Ok(())
 }
 
+fn is_wavelength_spectrum(scan: &MultiLayerSpectrum) -> bool {
+    if scan.description.ms_level != 0 {
+        return false;
+    }
+    let arrays = scan.arrays.as_ref();
+    if arrays.is_some_and(|arrays| arrays.has_array(&ArrayType::MZArray)) {
+        return false;
+    }
+    let mut wavelength_type = false;
+    for spectrum_type in scan
+        .description
+        .params
+        .iter()
+        .filter_map(|parameter| SpectrumType::from_curie(&parameter.curie()?))
+    {
+        if spectrum_type.default_main_axis() != ArrayType::WavelengthArray {
+            return false;
+        }
+        wavelength_type = true;
+    }
+    wavelength_type || arrays.is_some_and(|arrays| arrays.has_array(&ArrayType::WavelengthArray))
+}
+
 fn convert(scan: MultiLayerSpectrum) -> Result<Spectrum> {
     let description = scan.description;
     let id = description.id;
-    ensure!(!id.is_empty(), "mzML spectrum has no scan ID");
     ensure!(
         matches!(description.ms_level, 1 | 2),
         "mzML scan {id}: unsupported MS level {} (only MS1/MS2 supported)",
