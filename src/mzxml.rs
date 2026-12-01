@@ -385,27 +385,27 @@ pub fn read(path: &Path, sink: &mut Sink<'_>) -> Result<()> {
                 }
             }
             Event::Text(text) => {
-                if let Some((d, _, data)) = peaks.as_mut() {
-                    if *d == depth {
-                        data.extend_from_slice(text.as_ref());
-                    }
+                if let Some((d, _, data)) = peaks.as_mut()
+                    && *d == depth
+                {
+                    data.extend_from_slice(text.as_ref());
                 }
-                if let Some((d, _, value)) = precursor.as_mut() {
-                    if *d == depth {
-                        value.push_str(&text.decode()?);
-                    }
+                if let Some((d, _, value)) = precursor.as_mut()
+                    && *d == depth
+                {
+                    value.push_str(&text.decode()?);
                 }
             }
             Event::CData(text) => {
-                if let Some((d, _, data)) = peaks.as_mut() {
-                    if *d == depth {
-                        data.extend_from_slice(text.as_ref());
-                    }
+                if let Some((d, _, data)) = peaks.as_mut()
+                    && *d == depth
+                {
+                    data.extend_from_slice(text.as_ref());
                 }
-                if let Some((d, _, value)) = precursor.as_mut() {
-                    if *d == depth {
-                        value.push_str(&text.decode()?);
-                    }
+                if let Some((d, _, value)) = precursor.as_mut()
+                    && *d == depth
+                {
+                    value.push_str(&text.decode()?);
                 }
             }
             Event::End(tag) => {

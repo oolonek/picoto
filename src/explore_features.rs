@@ -376,17 +376,16 @@ impl FeaturePanel {
         } else {
             self.cursor + 1
         };
+        let filter_text = if self.query.is_empty() {
+            "/ filter  column:value"
+        } else {
+            self.query.as_str()
+        };
         frame.render_widget(
             Paragraph::new(format!(
                 "Features {selected}/{} of {total}\n{}",
                 self.matches.len(),
-                self.error
-                    .as_deref()
-                    .unwrap_or_else(|| if self.query.is_empty() {
-                        "/ filter  column:value"
-                    } else {
-                        self.query.as_str()
-                    }),
+                self.error.as_deref().unwrap_or(filter_text),
             )),
             header,
         );
