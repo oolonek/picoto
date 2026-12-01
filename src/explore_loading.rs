@@ -59,7 +59,7 @@ pub(crate) struct FileRequest {
 }
 
 pub(crate) enum LoadedResult {
-    Dataset(LoadedFile),
+    Dataset(Box<LoadedFile>),
     Chromatogram(Vec<ChromPoint>),
 }
 
@@ -82,7 +82,9 @@ impl FileLoader {
             while let Ok(request) = incoming.recv() {
                 let file = &files[request.index];
                 let result = match request.operation {
-                    LoadOperation::Dataset(mode) => load(file, mode).map(LoadedResult::Dataset),
+                    LoadOperation::Dataset(mode) => {
+                        load(file, mode).map(|loaded| LoadedResult::Dataset(Box::new(loaded)))
+                    }
                     LoadOperation::Chromatogram(mode) => {
                         explore_data::chromatogram(&file.raw, mode).map(LoadedResult::Chromatogram)
                     }

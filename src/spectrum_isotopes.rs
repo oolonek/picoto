@@ -17,7 +17,11 @@ pub(crate) struct IsotopeMatch {
 pub(crate) fn isotope_matches(peaks: &[Peak]) -> Vec<Option<IsotopeMatch>> {
     let mut matches: Vec<Option<IsotopeMatch>> = vec![None; peaks.len()];
     for (parent, mono) in peaks.iter().enumerate() {
-        if !mono.mz.is_finite() || mono.mz <= 0.0 || !(mono.intensity > 0.0) {
+        if !mono.mz.is_finite()
+            || mono.mz <= 0.0
+            || mono.intensity.is_nan()
+            || mono.intensity <= 0.0
+        {
             continue;
         }
         for order in 1..=3_u8 {
@@ -43,7 +47,8 @@ pub(crate) fn isotope_matches(peaks: &[Peak]) -> Vec<Option<IsotopeMatch>> {
             if index <= parent
                 || daughter.mz <= mono.mz
                 || daughter.mz <= 0.0
-                || !(daughter.intensity > 0.0)
+                || daughter.intensity.is_nan()
+                || daughter.intensity <= 0.0
             {
                 continue;
             }
