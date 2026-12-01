@@ -164,11 +164,11 @@ fn isotope_envelope(peaks: &[Peak], mono: Peak) -> ([Peak; 4], usize) {
     let mut count = 1;
     for n in 1..=3 {
         let target = mono.mz + n as f64 * ISOTOPE_SPACING;
-        if let Some(peak) = nearest(peaks, target, isotope_tolerance(target)) {
-            if peak.intensity > 0.0 {
-                result[count] = peak;
-                count += 1;
-            }
+        if let Some(peak) = nearest(peaks, target, isotope_tolerance(target))
+            && peak.intensity > 0.0
+        {
+            result[count] = peak;
+            count += 1;
         }
     }
     (result, count)

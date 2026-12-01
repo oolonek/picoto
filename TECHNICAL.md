@@ -114,6 +114,17 @@ The [six-file overlap plot](evaluation/coordinate-overlap.svg) and [quality-scor
 
 ## Verification and boundaries
 
+To reproduce the Rust checks locally, run these commands from the checkout. `rustup` selects the version in `rust-toolchain.toml`. The Linux viewer tests use `script` from `util-linux` to open a terminal.
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
+cargo test --locked --release
+```
+
+Pull requests also check duplicate functions and documentation examples with [`cargo-echoes`](https://github.com/LucaCappelletti94/cargo-echoes). With `echoes` version `0.12.0` installed, run `cargo echoes --all-targets --functions` from the same directory.
+
 CLI tests cover paired chromatographic features and their height/area list, optional traced-point count and FWHM (including an absent crossing), separated apices at one m/z, compatible/incompatible MS2 scans, close-fragment preservation, optional MS2-only output, parallel recursive batches, rejected traces, profile rejection, and later-apex MS2 retention under a tight candidate cap. The [six-file overlap plot](evaluation/coordinate-overlap.svg) and [quality-score distribution](evaluation/quality-distribution.svg) illustrate a comparison on Zenodo record 10018590; MZmine files are a comparator, **not** exact expected results. This small illustration does not establish throughput on many thousands of files.
 
 Feature-list unit tests cover generic searches across optional columns, named-column filtering, row-to-audit/MS2 mapping, and rejection of stale coordinates. The viewer has also been inspected with optional metrics, a filtered raw MS2 scan and a full-precision m/z XIC at different terminal sizes.

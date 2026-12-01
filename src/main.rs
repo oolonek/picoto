@@ -340,7 +340,11 @@ fn listed_files(root: &Path, list: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
     let mut seen = HashSet::new();
     for (line, entry) in contents.lines().enumerate() {
         let entry = entry.strip_suffix('\r').unwrap_or(entry);
-        ensure!(!entry.is_empty(), "empty --files-from path on line {}", line + 1);
+        ensure!(
+            !entry.is_empty(),
+            "empty --files-from path on line {}",
+            line + 1
+        );
         let relative = PathBuf::from(entry);
         ensure!(
             !relative.is_absolute(),
@@ -364,10 +368,17 @@ fn listed_files(root: &Path, list: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
             canonical.starts_with(&canonical_root),
             "--files-from path is outside input root: {entry}"
         );
-        ensure!(seen.insert(canonical), "duplicate --files-from path: {entry}");
+        ensure!(
+            seen.insert(canonical),
+            "duplicate --files-from path: {entry}"
+        );
         files.push((path, relative));
     }
-    ensure!(!files.is_empty(), "no mzXML/mzML files listed in {}", list.display());
+    ensure!(
+        !files.is_empty(),
+        "no mzXML/mzML files listed in {}",
+        list.display()
+    );
     Ok(files)
 }
 

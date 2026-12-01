@@ -653,14 +653,14 @@ impl Viewer {
     fn reframe(&mut self, reset: bool) {
         let mut full: Option<Window> = None;
         for index in 0..self.files.len() {
-            if let Some(data) = self.file_data(index) {
-                if !data.points.is_empty() {
-                    let range = full_window(data);
-                    full = Some(full.map_or(range, |old| Window {
-                        start: old.start.min(range.start),
-                        end: old.end.max(range.end),
-                    }));
-                }
+            if let Some(data) = self.file_data(index)
+                && !data.points.is_empty()
+            {
+                let range = full_window(data);
+                full = Some(full.map_or(range, |old| Window {
+                    start: old.start.min(range.start),
+                    end: old.end.max(range.end),
+                }));
             }
         }
         self.full = full.unwrap_or_else(|| full_window(&self.data));
@@ -824,7 +824,7 @@ impl Viewer {
             match reply.result {
                 Ok(LoadedResult::Dataset(loaded)) => {
                     newly_loaded = state.cached.is_none();
-                    state.cached = Some(loaded);
+                    state.cached = Some(*loaded);
                     state.generation = reply.generation;
                     state.error = None;
                 }
@@ -1086,16 +1086,11 @@ impl Viewer {
                 }
                 MassLevel::Ms2 if self.ms2_isotopes.is_none() => {
                     self.ms2_isotopes = spectra.ms2.as_ref().map(|peaks| {
-                        if self
-                            .pinned_ms2
-                            .as_ref()
-                            .is_some_and(|reference| Arc::ptr_eq(&reference.spectra, spectra))
+                        if let Some(reference) = &self.pinned_ms2
+                            && Arc::ptr_eq(&reference.spectra, spectra)
+                            && let Some(matches) = &reference.isotopes
                         {
-                            if let Some(reference) = &self.pinned_ms2 {
-                                if let Some(matches) = &reference.isotopes {
-                                    return Arc::clone(matches);
-                                }
-                            }
+                            return Arc::clone(matches);
                         }
                         Arc::new(isotope_matches(peaks))
                     });
@@ -1532,12 +1527,10 @@ impl Viewer {
                 }
                 self.status = "Sidebar hidden: resize to at least 80×20 and press g or f".into();
                 0
+            } else if features_visible && !files_visible {
+                50
             } else {
-                if features_visible && !files_visible {
-                    50
-                } else {
-                    (area.width / 3).clamp(30, 50)
-                }
+                (area.width / 3).clamp(30, 50)
             }
         } else {
             0
@@ -1635,10 +1628,10 @@ impl Viewer {
         );
         let rect = plot_rect(self.chart);
         for index in 0..self.catalog.len() {
-            if index != self.active_file {
-                if let Some(data) = self.file_data(index) {
-                    chrom_line(data, self.window, rect, max, file_color(index), frame);
-                }
+            if index != self.active_file
+                && let Some(data) = self.file_data(index)
+            {
+                chrom_line(data, self.window, rect, max, file_color(index), frame);
             }
         }
         if let Some(data) = self.file_data(self.active_file) {
@@ -1662,12 +1655,11 @@ impl Viewer {
                         paint(buffer, x, y, "◆", Color::Magenta);
                     }
                 }
-                if let Some(index) = self.selected {
-                    if let Some((x, y)) =
+                if let Some(index) = self.selected
+                    && let Some((x, y)) =
                         marker(&self.data, index, self.window, rect, max, self.xic)
-                    {
-                        paint(buffer, x, y, "★", Color::Yellow);
-                    }
+                {
+                    paint(buffer, x, y, "★", Color::Yellow);
                 }
             }
             horizontal_axis(
