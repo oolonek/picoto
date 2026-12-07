@@ -138,6 +138,14 @@ fn start_scan(tag: &BytesStart<'_>, decoder: quick_xml::encoding::Decoder) -> Re
         other => bail!("scan {id}: invalid polarity: {other:?}"),
     };
     let declared_peaks = optional_number(tag, b"peaksCount", decoder)?;
+    let mass_windows = match (
+        optional_number(tag, b"startMz", decoder)?,
+        optional_number(tag, b"endMz", decoder)?,
+    ) {
+        (Some(lower), Some(upper)) => vec![[lower, upper]],
+        (None, None) => Vec::new(),
+        _ => bail!("scan {id}: incomplete acquired mass range"),
+    };
     let collision_energy: Option<f64> = optional_number(tag, b"collisionEnergy", decoder)?;
     if let Some(value) = collision_energy {
         ensure!(value.is_finite(), "scan {id}: non-finite collisionEnergy");
@@ -149,6 +157,7 @@ fn start_scan(tag: &BytesStart<'_>, decoder: quick_xml::encoding::Decoder) -> Re
             rt_seconds,
             polarity,
             centroided,
+            mass_windows,
             peaks: Vec::new(),
             precursor: None,
         },

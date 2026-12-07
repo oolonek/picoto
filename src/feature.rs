@@ -12,7 +12,8 @@ pub(crate) fn isotope_tolerance(target: f64) -> f64 {
     (target * 10e-6).max(0.004)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
     pub min_height: f64,
     pub min_scans: usize,
@@ -22,6 +23,7 @@ pub struct Settings {
     pub min_ms2_peaks: usize,
     pub max_ms2_rt_offset: f64,
     pub max_ms2_scans: usize,
+    #[serde(skip)]
     pub compute_fwhm: bool,
 }
 
@@ -49,6 +51,9 @@ struct Trace {
     ms2: Vec<Spectrum>,
     fwhm_samples: Option<Vec<(f64, f64)>>,
     apex_sample_index: usize,
+    points: Vec<(usize, usize)>,
+    contested: bool,
+    lapse: bool,
 }
 
 impl Trace {
@@ -71,11 +76,17 @@ impl Trace {
             ms2: Vec::new(),
             fwhm_samples: compute_fwhm.then(|| vec![(rt, peak.intensity)]),
             apex_sample_index: 0,
+            points: Vec::new(),
+            contested: false,
+            lapse: false,
         }
     }
 
     fn add(&mut self, peak: Peak, scan: usize, rt: f64, peaks: &[Peak], settings: &Settings) {
-        self.area += (rt - self.last_rt).max(0.0) * (peak.intensity + self.last_intensity) / 2.0;
+        if !self.lapse {
+            self.area +=
+                (rt - self.last_rt).max(0.0) * (peak.intensity + self.last_intensity) / 2.0;
+        }
         self.mz += (peak.mz - self.mz) / (self.scans + 1) as f64;
         self.scans += 1;
         self.last_scan = scan;
@@ -312,6 +323,7 @@ struct Detector<'a> {
     scan_index: usize,
     features: Vec<Feature>,
     polarity: Option<i8>,
+    capture: Option<&'a mut crate::batch::evidence::Capture>,
 }
 
 impl Detector<'_> {
@@ -330,14 +342,19 @@ impl Detector<'_> {
         if trace.scans < 2 && trace.ms2.is_empty() {
             return Ok(());
         }
-        let reason = if trace.scans < self.settings.min_scans {
+        let shaped = trace.scans >= self.settings.min_scans
+            && trace.contrast() >= self.settings.min_contrast
+            && trace.apex > trace.first_intensity
+            && trace.apex > trace.last_intensity;
+        let reason = if trace.lapse {
+            "scan_lapse"
+        } else if trace.contested {
+            "ambiguous_centroids"
+        } else if trace.scans < self.settings.min_scans {
             "too_few_ms1_scans"
         } else if trace.apex < self.settings.min_height {
             "low_ms1_height"
-        } else if trace.contrast() < self.settings.min_contrast
-            || trace.apex <= trace.first_intensity
-            || trace.apex <= trace.last_intensity
-        {
+        } else if !shaped {
             "no_chromatographic_peak"
         } else if trace.ms2.is_empty() {
             "no_matched_ms2"
@@ -394,6 +411,28 @@ impl Detector<'_> {
                 collision_energy: best.precursor.as_ref().and_then(|p| p.collision_energy),
             });
         }
+        if let Some(capture) = self.capture.as_deref_mut() {
+            capture.audit_records += 1;
+            if trace.apex >= capture.min_height && (shaped || trace.contested || trace.lapse) {
+                capture.traces.push(crate::batch::evidence::Trace {
+                    mass: trace.mz,
+                    apex: trace.apex,
+                    area: trace.area,
+                    charge: selected
+                        .first()
+                        .and_then(|scan| scan.precursor.as_ref())
+                        .and_then(|precursor| precursor.charge),
+                    primary: shaped && trace.apex >= self.settings.min_height,
+                    shaped,
+                    contested: trace.contested,
+                    lapse: trace.lapse,
+                    points: trace.points,
+                    apex_index: trace.apex_sample_index,
+                    local_id: (reason == "accepted").then_some(self.features.len()),
+                    audit_record: capture.audit_records,
+                });
+            }
+        }
         let ids = selected
             .iter()
             .map(|s| s.id.as_str())
@@ -404,9 +443,9 @@ impl Detector<'_> {
             .and_then(|s| s.precursor.as_ref())
             .and_then(|p| p.collision_energy);
         let ms2_score = selected.first().map(|s| ms2_quality(s));
-        writeln!(
+        write!(
             self.table,
-            "{}\t{:.6}\t{:.3}\t{:.1}\t{:.2}\t{}\t{:.1}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{:.6}\t{:.3}\t{:.1}\t{:.2}\t{}\t",
             self.features
                 .last()
                 .filter(|f| f.mz == trace.mz && reason == "accepted")
@@ -417,7 +456,13 @@ impl Detector<'_> {
             trace.apex,
             contrast,
             trace.scans,
-            trace.area,
+        )?;
+        if !trace.lapse && !trace.contested {
+            write!(self.table, "{:.1}", trace.area)?;
+        }
+        writeln!(
+            self.table,
+            "\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{}",
             isotope_peaks,
             score,
             if reason == "accepted" {
@@ -453,6 +498,9 @@ impl Detector<'_> {
         } else {
             self.polarity = Some(spectrum.polarity);
         }
+        if let Some(capture) = self.capture.as_deref_mut() {
+            capture.register(&spectrum)?;
+        }
         spectrum.peaks.retain(|p| {
             p.mz.is_finite() && p.mz > 0.0 && p.intensity.is_finite() && p.intensity > 0.0
         });
@@ -476,12 +524,14 @@ impl Detector<'_> {
         if !spectrum.peaks.windows(2).all(|w| w[0].mz <= w[1].mz) {
             spectrum
                 .peaks
-                .sort_unstable_by(|a, b| a.mz.total_cmp(&b.mz));
+                .sort_by(|first, second| first.mz.total_cmp(&second.mz));
         }
-        for &peak in &spectrum.peaks {
+        let mut contested_end = 0;
+        for (ordinal, &peak) in spectrum.peaks.iter().enumerate() {
             let bin = (peak.mz / BIN_WIDTH).round() as i64;
             let radius = (self.settings.tolerance(peak.mz) / BIN_WIDTH).ceil() as i64 + 2;
             let mut best: Option<(usize, f64)> = None;
+            let mut competitors = Vec::new();
             for key in (bin - radius)..=(bin + radius) {
                 if let Some(indices) = self.bins.get(&key) {
                     for &idx in indices {
@@ -489,15 +539,38 @@ impl Detector<'_> {
                             let error = (trace.mz - peak.mz).abs();
                             if trace.last_scan != self.scan_index
                                 && error <= self.settings.tolerance(peak.mz)
-                                && best.is_none_or(|(_, old)| error < old)
                             {
-                                best = Some((idx, error));
+                                if self.capture.is_some() {
+                                    let following = &spectrum.peaks[ordinal + 1..];
+                                    let reachable = |candidate: &Peak| {
+                                        candidate.mz - trace.mz
+                                            <= self.settings.tolerance(candidate.mz)
+                                    };
+                                    if following.first().is_some_and(reachable) {
+                                        contested_end = contested_end.max(
+                                            ordinal + 1 + following.partition_point(reachable),
+                                        );
+                                        competitors.push(idx);
+                                    }
+                                }
+                                if self.capture.is_some()
+                                    && let Some((previous, _)) = best
+                                {
+                                    competitors.push(previous);
+                                    competitors.push(idx);
+                                }
+                                if best.is_none_or(|(_, old)| error < old) {
+                                    best = Some((idx, error));
+                                }
                             }
                         }
                     }
                 }
             }
-            if let Some((idx, _)) = best {
+            for &candidate in &competitors {
+                self.active[candidate].as_mut().unwrap().contested = true;
+            }
+            let index = if let Some((idx, _)) = best {
                 if self.active[idx]
                     .as_ref()
                     .unwrap()
@@ -513,14 +586,21 @@ impl Detector<'_> {
                         self.settings.compute_fwhm,
                     ));
                     self.bins.entry(bin).or_default().push(idx);
+                    idx
                 } else {
-                    self.active[idx].as_mut().unwrap().add(
+                    let trace = self.active[idx].as_mut().unwrap();
+                    trace.lapse |= self
+                        .capture
+                        .as_ref()
+                        .is_some_and(|capture| trace.last_scan < capture.lapse_start);
+                    trace.add(
                         peak,
                         self.scan_index,
                         spectrum.rt_seconds,
                         &spectrum.peaks,
                         self.settings,
                     );
+                    idx
                 }
             } else {
                 let idx = self.free.pop().unwrap_or_else(|| {
@@ -535,6 +615,24 @@ impl Detector<'_> {
                     self.settings.compute_fwhm,
                 ));
                 self.bins.entry(bin).or_default().push(idx);
+                idx
+            };
+            if let Some(capture) = self.capture.as_ref() {
+                let trace = self.active[index].as_mut().unwrap();
+                let tolerance = self.settings.tolerance(peak.mz);
+                trace.contested |= ordinal < contested_end
+                    || !competitors.is_empty()
+                    || ordinal
+                        .checked_sub(1)
+                        .is_some_and(|previous| peak.mz - spectrum.peaks[previous].mz <= tolerance)
+                    || spectrum
+                        .peaks
+                        .get(ordinal + 1)
+                        .is_some_and(|next| next.mz - peak.mz <= tolerance);
+                trace.points.push((
+                    self.scan_index - 1,
+                    capture.ordinals.get(ordinal).copied().unwrap_or(ordinal),
+                ));
             }
         }
         Ok(())
@@ -587,6 +685,15 @@ impl Detector<'_> {
 }
 
 pub fn detect(path: &Path, settings: &Settings, table: &mut dyn Write) -> Result<Vec<Feature>> {
+    detect_with_capture(path, settings, table, None)
+}
+
+pub(crate) fn detect_with_capture(
+    path: &Path,
+    settings: &Settings,
+    table: &mut dyn Write,
+    capture: Option<&mut crate::batch::evidence::Capture>,
+) -> Result<Vec<Feature>> {
     writeln!(
         table,
         "feature_id\tmz\trt_seconds\tapex_intensity\tapex_to_baseline\tms1_scans\tarea\tisotope_peaks\tquality_score\tstatus\treason\tms2_scan_ids\tms2_quality\tcollision_energy"
@@ -600,6 +707,7 @@ pub fn detect(path: &Path, settings: &Settings, table: &mut dyn Write) -> Result
         scan_index: 0,
         features: Vec::new(),
         polarity: None,
+        capture,
     };
     spectrum::read_spectra(path, &mut |scan| detector.push(scan))
         .with_context(|| format!("reading {}", path.display()))?;

@@ -95,6 +95,14 @@ fn convert(scan: MultiLayerSpectrum) -> Result<Spectrum> {
         description.signal_continuity
     );
     let acquisition = description.acquisition;
+    let mass_windows = acquisition
+        .scans
+        .first()
+        .into_iter()
+        .flat_map(|event| &event.scan_windows)
+        .filter(|window| !window.is_empty())
+        .map(|window| [f64::from(window.lower_bound), f64::from(window.upper_bound)])
+        .collect();
     let rt_seconds = acquisition
         .scans
         .first()
@@ -183,6 +191,7 @@ fn convert(scan: MultiLayerSpectrum) -> Result<Spectrum> {
             ScanPolarity::Unknown => 0,
         },
         centroided: true,
+        mass_windows,
         peaks,
         precursor,
     })

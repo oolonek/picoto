@@ -25,6 +25,7 @@ pub struct Spectrum {
     pub rt_seconds: f64,
     pub polarity: i8,
     pub centroided: bool,
+    pub mass_windows: Vec<[f64; 2]>,
     pub peaks: Vec<Peak>,
     pub precursor: Option<Precursor>,
 }
