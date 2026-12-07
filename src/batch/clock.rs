@@ -570,6 +570,40 @@ impl Calibration {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum TimeAxis<'a> {
+    Native,
+    Calibrated(&'a Candidate),
+}
+
+impl<'a> From<Option<&'a Calibration>> for TimeAxis<'a> {
+    fn from(calibration: Option<&'a Calibration>) -> Self {
+        calibration.map_or(Self::Native, |value| Self::Calibrated(value.clock()))
+    }
+}
+
+impl TimeAxis<'_> {
+    pub fn forward(self, run: usize, seconds: f64) -> Option<f64> {
+        match self {
+            Self::Native => Some(seconds),
+            Self::Calibrated(clock) => clock.maps[run].forward(seconds),
+        }
+    }
+
+    pub fn inverse_interval(self, run: usize, interval: Bounds) -> Option<Bounds> {
+        match self {
+            Self::Native => (interval[0] <= interval[1]).then_some(interval),
+            Self::Calibrated(clock) => clock.maps[run].inverse_interval(interval),
+        }
+    }
+
+    pub fn supports_raw(self, run: usize, interval: Bounds) -> bool {
+        match self {
+            Self::Native => true,
+            Self::Calibrated(clock) => clock.maps[run].supports_raw(interval),
+        }
+    }
+}
 fn dominates(first: &Candidate, other: &Candidate, comparison: &[usize]) -> bool {
     comparison.iter().all(|&run| {
         other.windows[run].iter().all(|previous| {
