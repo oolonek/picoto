@@ -112,6 +112,129 @@ Press `+`/`-` or scroll over the chromatogram to zoom retention time; scroll ove
 
 The [six-file overlap plot](evaluation/coordinate-overlap.svg) and [quality-score distribution](evaluation/quality-distribution.svg) live in this repo. Regenerate them and the one-to-one comparison summary with `python3 picoto/evaluation/compare.py --reference-dir /path/to/msdata/processed --picoto-dir /path/to/picoto-output` (requires NumPy, SciPy, matplotlib). The script matches distinct features within `max(0.003 Da, 10 ppm)` and 15 s, with maximum matching cardinality followed by minimum coordinate error. MZmine is a comparator, **not** ground truth: extra picoto features require inspection, especially on blanks.
 
+## Batch quantification
+
+Use `picoto batch` to compare measured peak areas across centroided LC-MS acquisitions from one LC method and polarity. It detects peaks in each raw file, uses shared landmarks to put their apex times on one reference clock, and writes a feature table with a column for each acquisition.
+
+```text
+picoto batch MANIFEST OUTPUT --raw-root RAW_ROOT [--gap-fill]
+```
+
+`MANIFEST` is the method and acquisition list in `JSON`. `OUTPUT` is a new directory whose parent already exists. `--raw-root RAW_ROOT` is the required directory for the manifest's relative raw paths. `--gap-fill` is off by default. It searches otherwise empty cells for measured peaks and also writes a detections-only matrix. `-h` or `--help` prints help.
+
+From a checkout, this example generates five small centroided acquisitions, their manifest and metadata, and an expected gap-filled `standards-example/bundle`. It then runs the command into a separate directory. Both destination names must be unused. The fixture's thresholds apply to its generated peaks.
+
+```sh
+PICOTO_BATCH_FIXTURE_DIR="$PWD/standards-example" cargo test --locked -p picoto --test batch_cli export_generated_neutral_batch -- --ignored --exact
+cargo run --locked -p picoto -- batch standards-example/project/standards.json standards-replay --raw-root standards-example/volume --gap-fill
+```
+
+### Manifest and metadata
+
+For a hand-written manifest, use the following structure. Supply values for every field shown. `coverage.mass_range` can be omitted or set to `null` when no method range is available.
+
+```json
+{
+  "schema_version": 1,
+  "method": "standard LC method",
+  "polarity": "positive",
+  "metadata_path": "metadata.tsv",
+  "acquisitions": [
+    {"acquisition_id": "A", "filename": "A.mzXML", "raw_path": "positive/A.mzXML"},
+    {"acquisition_id": "B", "filename": "B.mzXML", "raw_path": "positive/B.mzXML"}
+  ],
+  "detector": {
+    "min_height": 40.0,
+    "min_scans": 3,
+    "min_contrast": 3.0,
+    "ppm": 10.0,
+    "absolute_mz": 0.003,
+    "min_ms2_peaks": 3,
+    "max_ms2_rt_offset": 2.0,
+    "max_ms2_scans": 8
+  },
+  "match_ppm": 10.0,
+  "match_floor_da": 0.003,
+  "match_rt_seconds": 1.0,
+  "max_anchor_shift_seconds": 60.0,
+  "max_interpolation_span_seconds": 100.0,
+  "max_check_residual_seconds": 1.0,
+  "recovery_min_height": 10.0,
+  "coverage": {"mass_range": [50.0, 1000.0], "max_scan_gap_seconds": 2.0}
+}
+```
+
+`schema_version` must be `1`. `method` is a nonempty LC method label, and `polarity` must be `positive` or `negative`. `acquisitions` must be nonempty. Use unique `acquisition_id` values made of ASCII letters, digits, dots, underscores or hyphens and exclude `.` and `..`. Each `raw_path` must identify a `.mzML` or `.mzXML` file under `--raw-root` without parent traversal or a symlink escape. `filename` must exactly match the last component of `raw_path`. Filenames and raw file contents must be unique within the manifest. Raw files from separate subdirectories can share a stem if their full filenames differ.
+
+A relative `metadata_path` is resolved beside the manifest. Make a tab-separated table with headers `filename` and `sample_type`, one row per selected filename, and the exact role `sample`, `QC` (quality control), or `blank`. Additional columns and rows for unselected filenames are allowed. For the manifest above the metadata is as follows, with literal tabs between fields.
+
+```tsv
+filename	sample_type
+A.mzXML	sample
+B.mzXML	QC
+```
+
+`detector.min_height` is the primary apex threshold in native intensity units. `detector.min_scans` counts contributing MS1 scans and must be at least three. `detector.min_contrast` sets the minimum ratio of apex intensity to the lowest measured trace intensity, with the denominator floored at one native intensity unit. `detector.ppm` and `detector.absolute_mz` set the relative (ppm) and absolute (Da) mass tolerances for detection, using the larger bound. `detector.min_ms2_peaks` counts positive peaks at or above 1% of the MS2 base peak. `detector.max_ms2_rt_offset` limits the offset in seconds used for MS2 matching and for final selection around the apex. `detector.max_ms2_scans` is the candidate budget for each of two retention windows, one near the current apex and one for recent scans. Either window can keep a scan, so the exported local block can have more contributors than the budget. Both MS2 counts must be positive integers.
+
+`match_ppm` (ppm) and `match_floor_da` (Da) set the cross-acquisition mass tolerance to the larger of the floor and the relative tolerance at the mean m/z of the two peaks. Both are nonnegative, at least one must be positive, and the ppm value must be less than one million. `match_rt_seconds` is the apex matching tolerance in seconds. `max_anchor_shift_seconds` limits raw-to-reference landmark displacement, `max_interpolation_span_seconds` bounds a fitted interval on either clock, and `max_check_residual_seconds` bounds the error at an independent check. All three are in seconds. `recovery_min_height` is a native intensity threshold no greater than `detector.min_height`. `coverage.max_scan_gap_seconds` limits the elapsed time between successive MS1 scans. `coverage.mass_range` is a fallback lower and upper acquired m/z bound when an MS1 scan has no recorded acquisition window. Its lower bound must be nonnegative and smaller than the upper bound. All numerical settings must be finite. Unless a zero is explicitly allowed, thresholds, tolerances and limits must be positive.
+
+### Detection and reference clock
+
+Picoto traces MS1 centroids separately in each acquisition on its native time axis. A primary MS1 peak must reach the height, scan-count and contrast thresholds, and the apex must be higher than both ends of its trace. Primary batch detection does not require MS2. The per-acquisition accepted feature list and its MS2 export require a matched spectrum, as described in [Selection and provenance](#selection-and-provenance). Quantification uses the trapezoidal area over measured trace points, in native intensity·seconds. An interrupted or contested trace supplies no quantitative integral.
+
+Candidate clock landmarks come from primary nonblank peaks. Each landmark family needs at least two injections, exactly one peak per represented injection, pairwise mass and compatible known charge, and no contested centroids or scan lapse. The clock ranks families by the smaller of their `sample` and `QC` counts capped at two each, then by shortest maximum native trace duration, then by larger membership, median m/z and source order. If a family touches a selected trace interval in any shared injection, it is excluded as the same elution event. The remaining families alternate between fit and held-out check in mass order. When the mass split brackets no check in the first nonblank acquisition, a complete panel with identical strict elution order across every nonblank injection can instead bracket checks in elution order. A blank can receive a unique matching trace for an established landmark, subject to one trace per landmark and all-member mass and charge agreement. It cannot establish a landmark or a reference.
+
+Each potential reference gets direct maps from the other injections. Picoto interpolates linearly between consecutive fit apices with increasing times on both axes. If fit order crosses, it rejects the map when the undisplaced subset still crosses or fewer than two undisplaced fits remain. Intervals touching a disputed displaced landmark on either axis are withheld, as are intervals with an over-shifted endpoint or excessive span. For sparse panels, the middle of three consecutive fit apices can be held out for one map if the triple is ordered, shifts and combined span are within bounds, and neither axis touches a disputed landmark or scheduled check across the full span. This reservation is made before measuring residuals. The two outer fits predict the middle apex without using it to fit the interval.
+
+A fitted interval needs an internal check. Every check that lies inside on either axis must lie strictly inside on both axes and satisfy the shift and residual limits. A missing or failed check withholds that interval. Nothing is extrapolated beyond checked ranges. The reference's own clock is supported only over the union of its checked nonblank peer ranges, and blank maps are restricted to that same support. Candidates are ranked by number of supported comparison acquisitions, then total supported native seconds, then acquisition ID. Comparison uses `sample` when present and `QC` otherwise. A viable `QC` reference can be chosen over the best viable sample reference only if it preserves all checked sample windows and adds coverage. With fewer than two nonblank injections or no viable reference, the command exits with `no_valid_reference`.
+
+### Rows, recovery and spectra
+
+Picoto links primary peaks from different acquisitions when their mapped apices are within `match_rt_seconds`, their m/z values match, and their charges agree where both are known. Each quantitative group must be pairwise compatible, contain at most one peak per acquisition, and contain no contested trace. A supported singleton can form a row. If a linked group has duplicate acquisitions, it can be split into disjoint measured elution envelopes where each trace's full interval is checked and the envelopes remain disjoint after extending both ends by `max_check_residual_seconds`. A split part still needs all pairwise links and at least two members. A lone neighbor in such a split stays unplaced. Unsupported and conflicting placements are recorded in `conflicts.tsv`. Row coordinates are the median member m/z and median mapped apex time.
+
+With `--gap-fill`, an empty cell is searched using the common mass and apex bounds of the primary members, mapped back to native time for that acquisition. Recovery needs a single shaped, nonprimary and uncontested trace, compatible with every primary member and claimed by only one row. The full measured trace must have clock support, enough MS1 scans, no sampling lapse, and acquired mass coverage for the target bounds. Picoto integrates the complete native trace, including its measured flanks. For absence, it checks the combined primary trace envelope extended by `match_rt_seconds` where the full search is calibrated. The native interval must be bracketed and contain at least `detector.min_scans` MS1 scans. Every scan through the bracketed interval must cover the target mass bounds, using recorded windows when available and `coverage.mass_range` otherwise.
+
+| `state` | Interpretation |
+| --- | --- |
+| `detected` | A primary measured area, with `reason` set to `primary_ms1`. |
+| `not_searched` | Empty cell with gap filling disabled, reported as `gap_filling_disabled`. |
+| `recovered` | An exclusively assigned measured area, reported as `targeted_ms1`. |
+| `missing` | A covered search with `no_signal`, `below_recovery_floor` or `failed_shape`, classified from raw centroids in the search window. |
+| `unassessable` | Unchecked time or inadequate sampling or mass coverage, reported as `calibration` or `coverage`. |
+| `ambiguous` | `competing_traces` marks multiple alternatives, a trace claimed by several rows, or a sole trace that is primary or contested. `incompatible_recoveries` marks otherwise recoverable traces that disagree across acquisitions. |
+
+Only `detected` and `recovered` cells carry areas. Gap filling preserves primary areas and row IDs. It creates no rows, estimates no missing values, and adds no MS2 support. A `missing` call describes a search at the declared thresholds, without establishing chemical absence.
+
+For each row with MS2, Picoto copies the first available local block in acquisition-ID order into `batch_ms2.mgf`, changing only `FEATURE_ID` to the batch row ID. It does not merge spectra across acquisitions. The local block can combine compatible native MS2 scans from its own acquisition. `spectra.tsv` records contributors from all linked local blocks, including blocks that were not chosen. A locally accepted feature excluded from the matrix keeps its spectrum in `unplaced_ms2.mgf` with a separate ID, so it can be inspected without a quantitative row.
+
+### Batch output bundle
+
+The following tables are tab separated. Retention times and offsets are in seconds, m/z values use the raw mass-to-charge scale, height and fragment intensity are in native intensity units, and area is in intensity·seconds. An empty field means the value is unavailable. In trace references `run_index` and `trace_index` start at zero, `audit_record` and `local_feature_id` start at one, and raw centroid ordinals start at zero in original scan order.
+
+| File | Fields |
+| --- | --- |
+| `matrix.tsv` | `batch_feature_id`, row `mz`, `aligned_rt_seconds` on the reference clock, and `area.<acquisition_id>` for each acquisition in ID order. |
+| `matrix.detected.tsv` | With `--gap-fill` only. Same fields and rows as `matrix.tsv`, with only primary areas populated. |
+| `observations.tsv` | One record per row and acquisition. `batch_feature_id`, `acquisition_id`, `clock_id`, `state`, `reason`, measured `mz`, `raw_rt_seconds` and `aligned_rt_seconds` at the apex, `height`, `area`, `trace_index`, `audit_record`, `local_feature_id`, `first_scan_id`, `apex_scan_id`, `last_scan_id`, `first_rt_seconds`, `last_rt_seconds`, `ms1_data_points` (count), `search_mz_min`, `search_mz_max`, `search_rt_min`, `search_rt_max` (native search-envelope bounds when available), and `alternatives` (`JSON` array of trace references with zero-based `run` and `trace`). |
+| `traces.tsv` | Native traces at or above `recovery_min_height` that pass the shape gate or are flagged as interrupted or contested. Traces with fewer than two contributing scans and no matched MS2 are skipped. Fields are `acquisition_id`, `run_index`, `trace_index`, `audit_record`, `local_feature_id`, `mz`, `raw_rt_seconds` at the apex, `first_scan_id`, `apex_scan_id`, `last_scan_id`, `first_rt_seconds`, `last_rt_seconds`, `height`, `area`, `scan_lapse`, `contested`, and `contributors` (`JSON` pairs of native scan ID and original centroid ordinal). |
+| `conflicts.tsv` | `reason` is `scan_lapse`, `calibration`, `duplicate_run`, `bridge`, `contested`, `no_supported_partner`, or `competing_recovery`. `members` are `JSON` trace references with `acquisition_id`, `trace_index`, `first_scan_id`, `first_centroid_ordinal`, and `audit_record`. `edges` are `JSON` arrays holding two trace references with `run` and `trace`, followed by the second trace's m/z and aligned time minus the first's in Da and seconds, respectively. |
+| `spectra.tsv` | One record per contributing native scan. `batch_feature_id`, `acquisition_id`, `trace_index`, `audit_record`, `local_feature_id`, bundle-relative `source_mgf`, `source_block_ordinal` (one-based), `source_offset` and `source_bytes` (byte offset and length), `source_sha256` of the local block, `contributor_ordinal` (one-based), `native_scan_id`, `selected_for_batch`, and `batch_block_sha256` of the rewritten block when selected. |
+| `unplaced_ms2.tsv` | `unplaced_feature_id`, `acquisition_id`, `local_feature_id`, `audit_record`, `trace_index`, primary placement `reason` from `conflicts.tsv` (excluding `competing_recovery`), `mz`, `raw_rt_seconds` at the apex, `height`, `area`, `source_mgf`, `source_offset`, `source_bytes`, `source_sha256`, `native_scan_ids` (`JSON` array), and `unplaced_block_sha256` of the rewritten block. |
+| `runs/<acquisition_id>/<stem>_features.tsv` | Per-acquisition detector audit. `feature_id`, `mz`, `rt_seconds`, `apex_intensity`, `apex_to_baseline` (ratio), `ms1_scans` (count), `area`, `isotope_peaks` (count), `quality_score` (ranking score), `status`, `reason`, `ms2_scan_ids` (comma-separated), `ms2_quality` (ranking score), and `collision_energy` as read from the raw metadata. For an accepted trace, both `status` and `reason` are `accepted`. For a `rejected` trace, `reason` is the first applicable value from `scan_lapse`, `ambiguous_centroids`, `too_few_ms1_scans`, `low_ms1_height`, `no_chromatographic_peak`, and `no_matched_ms2`, in that order. |
+| `runs/<acquisition_id>/<stem>_feature_list.tsv` | Accepted local MS2-linked features. `feature_id`, `mz`, `rt_seconds`, `peak_height`, `peak_area`, `isotope_peaks`, `quality_score`, and `ms1_data_points`. |
+| `runs/<acquisition_id>/<stem>_ms2.mgf` | Local MS2 blocks, with the local `FEATURE_ID`. |
+| `batch_ms2.mgf`, `unplaced_ms2.mgf` | The copied blocks, with `FEATURE_ID` set to the matrix ID or unplaced ID respectively. |
+
+Each MS2 block has `BEGIN IONS` and `END IONS` delimiters, a `TITLE` containing the filename and local feature identity, `PEPMASS` (feature m/z), `CHARGE` (magnitude and polarity, with magnitude one if absent), `RTINSECONDS` (native feature apex), `MSLEVEL`, and `FILENAME`. It can carry the numeric `SCANS` and `MERGED_SCANS` fields and `COLLISIONENERGY` as read from the raw metadata. Each peak line gives fragment m/z and intensity.
+
+`provenance.json` records `schema_version`, `picoto_version`, `algorithm_sha256` of the implementation sources, `cargo_lock_sha256` of the dependency lockfile, `batch_digest`, `clock_id`, `aligner` (`calibrated`), `reference_acquisition`, `reference_type`, `metadata_sha256`, `scientific_settings` (the manifest settings without `metadata_path` and `acquisitions`), and `gap_filling`. `sources` records `acquisition_id`, `filename`, `raw_path`, `raw_sha256`, and `sample_type` in acquisition-ID order. `counts_by_run` is an array in the same order, with one object per acquisition and counts only for states present. `indexing` describes numbering conventions and `members_sha256` maps relative output paths to hashes, excluding `provenance.json` itself. Feature IDs (`BF1-…` for matrix rows, `UF1-…` for unplaced spectra) contain the batch digest. Use them to relate files within a bundle. They are not compound identifiers or guaranteed to persist across builds.
+
+Within `calibration`, `selection_rule` is `shared_role_priority_then_shortest_max_native_duration_v1`, `selected` indexes `candidates`, `markers` lists `mass`, `fit`, and `members` by acquisition (with `null` for an absent member), and `excluded` records landmark `reason` and `members`. Landmark exclusions use `not_shared`, `nonunique_or_interrupted`, `mass_chain_or_charge`, or `shared_elution_event`. Each candidate records its zero-based `reference` acquisition index, `maps`, `windows` (checked native ranges per acquisition), `supported_runs` (count) and `duration` (summed supported seconds). Each map has `segments` with `raw` and `reference` ranges, `checks` with zero-based `marker` and times `raw`, `reference`, `prediction` and signed `residual`, and `rejected` pairs of a native range and reason. Rejection codes are `insufficient_fit_pairs` (range `[0, 0]`), `nonmonotone`, `insufficient_undisplaced_fits`, `anchor_shift`, `displaced_anchor_region`, `interpolation_span`, `no_internal_check`, `failed_check`, and `reference_without_peer_support`. A sparse check has `role` set to `reserved_for_this_map`. Landmark `members` use the zero-based `run` and `trace` convention.
+
+The command rejects an existing output, malformed or out-of-scope inputs, and a raw file that no longer matches its initial hash after detection or before publication. Within an acquisition, native scan IDs must be unique and times must be finite and nonnegative, with MS1 times strictly increasing. Mass spectra must be centroided and match the declared polarity. Invalid centroids or MS1 acquisition windows also cause an error. Picoto stages the bundle beside the destination. On Linux, Android, Apple targets and Redox, publication uses an atomic directory rename that fails if the destination exists. Windows uses a plain directory rename after the initial absence check. Publication fails on other targets. The command leaves the raw files unchanged. It supplies no blank subtraction, intensity normalization, concentration calibration or compound identification. A successful reference only supports the checked windows described in the provenance, and the generated fixture does not establish suitability for another LC method.
+
+On a terminal, standard error shows the processing stage and completed acquisitions where a total is known. With redirected standard error, the progress display is suppressed.
+
 ## Verification and boundaries
 
 To reproduce the Rust checks locally, run these commands from the checkout. `rustup` selects the version in `rust-toolchain.toml`. The Linux viewer tests use `script` from `util-linux` to open a terminal.
@@ -126,6 +249,8 @@ cargo test --locked --release
 Pull requests also check duplicate functions and documentation examples with [`cargo-echoes`](https://github.com/LucaCappelletti94/cargo-echoes). With `echoes` version `0.12.0` installed, run `cargo echoes --all-targets --functions` from the same directory.
 
 CLI tests cover paired chromatographic features and their height/area list, optional traced-point count and FWHM (including an absent crossing), separated apices at one m/z, compatible/incompatible MS2 scans, close-fragment preservation, optional MS2-only output, parallel recursive batches, rejected traces, profile rejection, and later-apex MS2 retention under a tight candidate cap. The [six-file overlap plot](evaluation/coordinate-overlap.svg) and [quality-score distribution](evaluation/quality-distribution.svg) illustrate a comparison on Zenodo record 10018590; MZmine files are a comparator, **not** exact expected results. This small illustration does not establish throughput on many thousands of files.
+
+Batch CLI tests exercise reference selection, held-out and sparse calibration checks, separation of competing peaks, optional recovery on native time, source-spectrum lineage including unplaced spectra, and rejection of invalid inputs and pre-existing outputs.
 
 Feature-list unit tests cover generic searches across optional columns, named-column filtering, row-to-audit/MS2 mapping, and rejection of stale coordinates. The viewer has also been inspected with optional metrics, a filtered raw MS2 scan and a full-precision m/z XIC at different terminal sizes.
 
