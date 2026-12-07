@@ -1,3 +1,4 @@
+mod batch;
 mod explore;
 mod explore_data;
 mod explore_features;
@@ -8,6 +9,7 @@ mod feature;
 mod feature_list_view;
 mod feature_table;
 mod feature_view;
+mod files;
 mod inspect;
 mod mzml;
 mod mzxml;
@@ -47,7 +49,8 @@ enum ExtraMetric {
 
 #[derive(Debug, Parser)]
 #[command(
-    about = "Detect chromatographic ddMS2 features in centroided mzXML/mzML, export SIRIUS-style MGF"
+    about = "Detect chromatographic ddMS2 features in centroided mzXML/mzML, export SIRIUS-style MGF",
+    after_help = "See `picoto batch --help` for aligned features."
 )]
 struct Cli {
     /// Single mzXML/mzML file, or a directory searched recursively
@@ -553,10 +556,14 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn main() {
-    let result = if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("view")) {
-        view(ViewCli::parse_from(std::env::args_os().skip(1)).command)
-    } else {
-        run(Cli::parse())
+    let result = match std::env::args_os().nth(1).as_deref() {
+        Some(command) if command == OsStr::new("batch") => {
+            batch::run(batch::Command::parse_from(std::env::args_os().skip(1)))
+        }
+        Some(command) if command == OsStr::new("view") => {
+            view(ViewCli::parse_from(std::env::args_os().skip(1)).command)
+        }
+        _ => run(Cli::parse()),
     };
     if let Err(error) = result {
         eprintln!("Error: {error:#}");
