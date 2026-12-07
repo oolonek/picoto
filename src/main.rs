@@ -1,3 +1,4 @@
+mod adducts;
 mod batch;
 mod explore;
 mod explore_data;
@@ -51,7 +52,7 @@ enum ExtraMetric {
 #[derive(Debug, Parser)]
 #[command(
     about = "Detect chromatographic ddMS2 features in centroided mzXML/mzML, export SIRIUS-style MGF",
-    after_help = "See `picoto batch --help` for aligned features and `picoto ms2-evidence --help` for additional native scans."
+    after_help = "See `picoto batch --help` for aligned features, `picoto adducts --help` for ion-form relationships and `picoto ms2-evidence --help` for additional native scans."
 )]
 struct Cli {
     /// Single mzXML/mzML file, or a directory searched recursively
@@ -558,6 +559,9 @@ fn run(cli: Cli) -> Result<()> {
 
 fn main() {
     let result = match std::env::args_os().nth(1).as_deref() {
+        Some(command) if command == OsStr::new("adducts") => {
+            adducts::run(adducts::Command::parse_from(std::env::args_os().skip(1)))
+        }
         Some(command) if command == OsStr::new("ms2-evidence") => ms2_evidence::run(
             ms2_evidence::Command::parse_from(std::env::args_os().skip(1)),
         ),

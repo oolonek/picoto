@@ -22,9 +22,11 @@ Use [`picoto batch`](TECHNICAL.md#batch-quantification) to align centroided LC-M
 
 Use [`picoto ms2-evidence`](TECHNICAL.md#additional-ms2-evidence) to link original fragmentation scans to detected peaks in a finished batch.
 
+Use [`picoto adducts`](TECHNICAL.md#testing-adduct-pairs) to test whether two batch features could be ion forms of the same neutral compound.
+
 ## Learn more
 
-The [technical guide](TECHNICAL.md) covers feature selection, MS2 scan handling, output formats, batch quantification, additional MS2 evidence, terminal viewer controls, and verification limits.
+The [technical guide](TECHNICAL.md) covers feature selection, MS2 scan handling, output formats, batch quantification, additional MS2 evidence, adduct-pair testing, terminal viewer controls, and verification limits.
 
 Picoto is available under either the [MIT license](LICENSE-MIT) or the [Apache 2.0 license](LICENSE-APACHE).
 
