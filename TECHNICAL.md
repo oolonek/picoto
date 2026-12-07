@@ -286,6 +286,73 @@ A changed raw file, a digest mismatch in a consumed member, or invalid input pre
 
 Recognized wavelength-only records are ignored. `.mzXML`, vendor raw formats and compressed raw files are outside this command's input scope. Missing or ambiguous precursor and isolation metadata yield no evidence for the scan. Recognized data-independent or all-ion annotations exclude the annotated scan, or the entire file's scans when the annotation applies to the run. An absence of those annotations does not establish DDA. This supplement gives neither evidence for gap-filled cells nor a quantitative or structural interpretation of the spectra.
 
+## Testing adduct pairs
+
+Use `picoto adducts` to test whether two rows of a finished batch could represent different singly charged monomer ions of one neutral compound. The report compares native chromatographic evidence from repeated nonblank co-detections and preserves the original rows.
+
+```text
+picoto adducts BUNDLE OUTPUT --raw-root RAW_ROOT
+  [--mass-ppm MASS_PPM] [--mass-floor-da MASS_FLOOR_DA]
+  [--max-apex-seconds MAX_APEX_SECONDS] [--min-shape-r MIN_SHAPE_R]
+  [--shape-coverage whole-trace|shared-core] [--min-injections MIN_INJECTIONS]
+```
+
+`BUNDLE` is an existing schema-1 batch directory. `OUTPUT` must be a new directory outside the bundle, with an existing parent. `--raw-root RAW_ROOT` is required and must contain the original centroided `.mzML` or `.mzXML` files at the relative paths in the bundle. The original manifest and metadata table are not needed separately. `-h` or `--help` prints help.
+
+| Option | Default | Gate |
+| --- | --- | --- |
+| `--mass-ppm` | 5 ppm | Relative neutral-mass tolerance, nonnegative and less than one million ppm. |
+| `--mass-floor-da` | 0.002 Da | Nonnegative absolute floor for the neutral-mass tolerance. At least one mass tolerance must be positive. |
+| `--max-apex-seconds` | 2 s | Nonnegative maximum native apex separation. It also contributes to the aligned candidate time window. |
+| `--min-shape-r` | 0.9 | Minimum within-injection Pearson correlation, a unitless threshold from zero through one. |
+| `--shape-coverage` | `whole-trace` | Minimum overlap from either the whole trace or, with `shared-core`, the whole trace or the measured half-height cores. |
+| `--min-injections` | 2 | Minimum count of distinct nonblank co-detections passing every gate. The count must be at least two. |
+
+For example, after generating the batch fixture, write an adduct report from the finished bundle and its original data.
+
+```sh
+picoto adducts standards-example/bundle standards-adducts --raw-root standards-example/volume
+```
+
+Picoto tests pairs of different forms from the batch polarity below. Subtract the signed mass shift from each row's m/z to get its candidate neutral mass. Both estimates must be positive. Their difference must fit the larger of `--mass-floor-da` and `--mass-ppm` at the lower-m/z row's neutral estimate. Row times must fall within twice the batch `match_rt_seconds` plus `--max-apex-seconds` of each other. These row coordinates only nominate candidates.
+
+| Polarity | Form | Signed mass shift (Da) |
+| --- | --- | ---: |
+| `positive` | `[M+H]+` | 1.007276467 |
+| `positive` | `[M+NH4]+` | 18.033825553 |
+| `positive` | `[M+Na]+` | 22.989220702 |
+| `positive` | `[M+K]+` | 38.963157906 |
+| `negative` | `[M-H]-` | −1.007276467 |
+| `negative` | `[M+Cl]-` | 34.969401262 |
+| `negative` | `[M+HCOO]-` | 44.998202851 |
+| `negative` | `[M+CH3COO]-` | 59.013852915 |
+
+For native evidence, Picoto uses primary `detected` observations in `sample` and `QC` injections. Blanks, recoveries and other cells supply no evidence. Picoto checks the hashes of `matrix.tsv`, `observations.tsv`, `traces.tsv` and `spectra.tsv` against batch provenance and verifies the raw files. It replays measured centroids by native MS1 scan ID and original ordinal, checking the recorded apex time and intensity. In each co-detection, it repeats the neutral-mass test on the observed m/z values and checks the absolute native apex separation against `--max-apex-seconds`. A linked precursor with known absolute charge greater than one vetoes the pair even if that primary observation of either endpoint is outside the joint injections. Missing charge metadata leaves the unit-charge hypothesis unverified.
+
+For the shape gate, Picoto compares intensities only on shared native MS1 scans, scaling each trace by its own apex height. Both apex scans and at least five scans overall must be shared. There must be at least two shared scans strictly before both apices and two strictly after both, with each ion reaching at most half its own apex height on each flank. Both intensity profiles must vary. The default `whole-trace` coverage requires shared scans to account for at least 80% of the longer trace. With `shared-core`, if whole-trace coverage falls short, Picoto can use the shared fraction of the longer core instead. Each core extends from the closest measured point at or below half height before its apex to the closest such point after its apex, inclusive. Both cores must exist, and at least 80% of the longer core's scans must occur in both cores. Other shape gates still apply. Pearson correlation always uses all shared measured scans, without interpolation, shifted times or invented zero intensities. A usable correlation below `--min-shape-r` is a conflict. Inadequate overlap or missing profile evidence leaves the shape unassessed.
+
+| `disposition` | Interpretation |
+| --- | --- |
+| `supported` | At least `--min-injections` distinct nonblank co-detections pass every gate and every jointly detected nonblank profile passes. |
+| `replicated_incomplete` | At least `--min-injections` pass every gate, with one or more other joint profiles unassessed and no conflict. This is a separate review tier. |
+| `insufficient` | No observed conflict, with fewer than `--min-injections` passing co-detections. |
+| `conflicting` | At least one mass, apex, assessed shape or known charge conflict. A conflict vetoes both evidence tiers. |
+| `ambiguous` | A strict pair touches an endpoint where strict claims compete. |
+
+Claims compete at an endpoint when they require incompatible forms or distinct partners for the same counterpart form. A strict pair is flagged if either endpoint has competing strict claims, even when the pair's own claim is compatible. A review-tier pair keeps its `replicated_incomplete` label and sets `competing_assignment` if either endpoint is flagged after considering both tiers.
+
+| File | Fields and interpretation |
+| --- | --- |
+| `relationships.tsv` | All candidate pairs, including pairs with no joint detection. `relationship_id` starts at one. `feature_a` and `feature_b` are the lower- and higher-m/z batch IDs, and `form_a` and `form_b` are their proposed forms. `neutral_mass_da` is the mean of the row-based neutral estimates and `neutral_delta_da` is the signed second-minus-first difference. `supporting_injections`, `insufficient_profile_injections`, and `conflicting_injections` are counts. `known_charge_conflict` is a boolean, `disposition` gives the result, and `competing_assignment` is a boolean for qualifying tiers and empty for insufficient or conflicting pairs. |
+| `injection-evidence.tsv` | One record per nonblank primary co-detection. `relationship_id`, `acquisition_id`, `feature_a`, `feature_b`, and zero-based `trace_a` and `trace_b` link the evidence to the batch. `neutral_a_da`, `neutral_b_da`, and `neutral_delta_da` record native mass estimates and the signed second-minus-first difference in Da. `apex_a_seconds`, `apex_b_seconds`, and `apex_delta_seconds` give native apex times and their absolute separation in seconds. `shared_scans` is a count, `shared_fraction` is relative to the longer whole trace, and `shape_pearson_r` is unitless and empty when unassessable. `evidence` is `supports`, `insufficient_profile`, `mass_conflict`, `apex_conflict`, `shape_conflict`, or `charge_conflict`. With `shared-core`, the table also has `core_shared_scans`, `core_points_a`, and `core_points_b`. The core counts are empty when whole-trace coverage suffices or either core is unavailable. A measured count of zero means both cores existed without a shared scan. |
+| `provenance.json` | `schema_version` is `2` and `method` is `picoto-native-adduct-pairs-v2`. `batch_digest`, `batch_provenance_sha256` and `consumed_members_sha256` identify the inputs. `sources` lists `acquisition_id`, `sample_type`, `raw_path` and `raw_sha256`. `polarity` and `forms_and_mass_shifts_da` record the forms tested and their signed shifts in Da. `cargo_lock_sha256` and `algorithm_sha256` identify the dependency lockfile and implementation sources. |
+
+Report provenance also records `mass_ppm` in ppm, `mass_floor_da` in Da, `max_apex_seconds` and `aligned_candidate_window_seconds` in seconds, `min_shape_r`, `min_injections`, `shape_coverage`, `min_shared_scans`, `min_shared_fraction_of_longer_trace`, `min_shared_scans_per_flank`, and `flank_max_relative_height`. `shape`, `support`, `competing_assignment`, and `interpretation` describe the decision rules.
+
+A hash mismatch in a consumed table or raw file, invalid evidence, or an existing destination prevents publication. Matrix IDs must be nonempty and unique, with one observation per matrix row and acquisition in matrix-row and source order. Observation IDs and `clock_id` must match the bundle. Trace records follow provenance source order. During replay, missing or reused contributor centroids, inconsistent apex measurements, non-increasing MS1 times and missing linked MS2 scans cause errors. Picoto checks raw hashes before replay and again after decoding files used to reconstruct traces or check linked precursor charge. It stages the report beside the destination. On Linux, Android, Apple targets and Redox, publication uses an atomic directory rename that fails if the destination exists. Windows uses a plain directory rename after the initial absence check. Publication fails on other targets. Picoto leaves the batch and raw files unchanged and imputes no intensity or area.
+
+These are direct pairwise hypotheses. The report does not collapse features, infer relationships through chains, or transfer MS2 or structural identity. Other forms, multimers and multiply charged ions are outside the hypothesis set. Distinct analytes can coelute repeatedly. The thresholds give no calibrated sensitivity or false-discovery rate, and missing or sparse evidence does not establish the absence of an adduct.
+
 ## Verification and boundaries
 
 To reproduce the Rust checks locally, run these commands from the checkout. `rustup` selects the version in `rust-toolchain.toml`. The Linux viewer tests use `script` from `util-linux` to open a terminal.
@@ -304,6 +371,8 @@ CLI tests cover paired chromatographic features and their height/area list, opti
 Batch CLI tests exercise reference selection, held-out and sparse calibration checks, separation of competing peaks, optional recovery on native time, source-spectrum lineage including unplaced spectra, rejection of invalid inputs and pre-existing outputs, and native-time join scores, competition and singleton retention.
 
 MS2 evidence CLI tests cover original-scan eligibility, stricter configured product counts, preservation of the baseline and matrix, extension of a native-time batch, and failure without publication on input digest mismatch.
+
+Adduct CLI tests cover both polarities, shared-core and whole-trace coverage, repeated incomplete evidence, competing assignments, charge vetoes, blank exclusion, and rejection of changed raw input or existing outputs.
 
 Feature-list unit tests cover generic searches across optional columns, named-column filtering, row-to-audit/MS2 mapping, and rejection of stale coordinates. The viewer has also been inspected with optional metrics, a filtered raw MS2 scan and a full-precision m/z XIC at different terminal sizes.
 
