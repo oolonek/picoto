@@ -1,5 +1,5 @@
 use super::{
-    clock::Calibration,
+    clock::{Calibration, TimeAxis},
     evidence::{Run, SourceBlock},
     group::Member,
     input::Inputs,
@@ -24,6 +24,7 @@ fn algorithm_digest() -> String {
         include_str!("evidence.rs"),
         include_str!("clock.rs"),
         include_str!("group.rs"),
+        include_str!("join.rs"),
         include_str!("matrix.rs"),
         include_str!("bundle.rs"),
         include_str!("../files.rs"),
@@ -331,11 +332,11 @@ pub(super) fn write(
     staging: &Path,
     inputs: &Inputs,
     runs: &[Run],
-    calibration: &Calibration,
+    calibration: Option<&Calibration>,
     matrix: &Matrix,
     gap_filling: bool,
 ) -> Result<()> {
-    let clock = calibration.clock();
+    let axis = TimeAxis::from(calibration);
     let algorithm = algorithm_digest();
     let lock = digest(include_bytes!("../../Cargo.lock"));
     let mut method = serde_json::to_value(&inputs.manifest)?;
@@ -343,8 +344,12 @@ pub(super) fn write(
     object.remove("metadata_path");
     object.remove("acquisitions");
     let identities:Vec<_>=inputs.sources.iter().zip(runs).map(|(source,run)|json!({"acquisition_id":run.id,"role":source.role,"raw_sha256":source.digest})).collect();
-    let reference_run = &runs[clock.reference];
-    let clock_description = json!({"reference":reference_run.id,"markers":calibration.markers,"maps":clock.maps,"acquisitions":identities});
+    let clock_description = match calibration {
+        Some(value) => {
+            json!({"reference":runs[value.clock().reference].id,"markers":value.markers,"maps":value.clock().maps,"acquisitions":identities})
+        }
+        None => json!({"axis":"native_seconds","acquisitions":identities}),
+    };
     let clock_id = digest(&serde_json_canonicalizer::to_vec(&clock_description)?);
     let batch_id = digest(&serde_json_canonicalizer::to_vec(
         &json!({"engine":algorithm,"lock":lock,"method":method,"acquisitions":identities,"clock_id":clock_id}),
@@ -427,7 +432,7 @@ pub(super) fn write(
                 cell.reason.into(),
                 number(trace.map(|trace| trace.mass)),
                 number(times.map(|times| times[1])),
-                number(times.and_then(|times| clock.maps[run_index].forward(times[1]))),
+                number(times.and_then(|times| axis.forward(run_index, times[1]))),
                 number(trace.map(|trace| trace.apex)),
                 area,
                 number(cell.member.map(|member| member.trace)),
@@ -482,6 +487,32 @@ pub(super) fn write(
         ])?;
     }
     conflicts.flush()?;
+    if calibration.is_none() {
+        let mut audit = table(
+            &staging.join("join-competition.tsv"),
+            &[
+                "round",
+                "seed_acquisition_id",
+                "seed_trace_index",
+                "candidate_acquisition_id",
+                "candidate_trace_index",
+                "score",
+                "selected",
+            ],
+        )?;
+        for edge in &matrix.competition {
+            audit.write_record([
+                edge.round.to_string(),
+                runs[edge.seed.run].id.clone(),
+                edge.seed.trace.to_string(),
+                runs[edge.candidate.run].id.clone(),
+                edge.candidate.trace.to_string(),
+                edge.score.to_string(),
+                edge.selected.to_string(),
+            ])?;
+        }
+        audit.flush()?;
+    }
     spectra(staging, runs, matrix, &identifiers)?;
     unplaced_spectra(staging, runs, matrix, &batch_id)?;
     let mut members = BTreeMap::new();
@@ -494,7 +525,11 @@ pub(super) fn write(
             run.id
         );
     }
-    let provenance = json!({"schema_version":1,"picoto_version":env!("CARGO_PKG_VERSION"),"algorithm_sha256":algorithm,"cargo_lock_sha256":lock,"batch_digest":batch_id,"clock_id":clock_id,"aligner":"calibrated","reference_acquisition":reference_run.id,"reference_type":reference_run.role,"metadata_sha256":inputs.metadata_digest,"scientific_settings":method,"gap_filling":gap_filling,"sources":sources,"calibration":calibration,"counts_by_run":counts,"indexing":"run_index and trace_index are zero-based in traces.tsv. audit_record and local_feature_id are one-based. Raw centroid ordinals are zero-based in original scan order.","members_sha256":members});
+    let reference = calibration.map(|value| &runs[value.clock().reference]);
+    let weights = calibration
+        .is_none()
+        .then(|| json!({"mz":super::join::MASS_WEIGHT,"retention_time":super::join::TIME_WEIGHT}));
+    let provenance = json!({"schema_version":1,"picoto_version":env!("CARGO_PKG_VERSION"),"algorithm_sha256":algorithm,"cargo_lock_sha256":lock,"batch_digest":batch_id,"clock_id":clock_id,"aligner":if calibration.is_some() {"calibrated"} else {"join"},"join_weights":weights,"reference_acquisition":reference.map(|run| &run.id),"reference_type":reference.map(|run| run.role),"metadata_sha256":inputs.metadata_digest,"scientific_settings":method,"gap_filling":gap_filling,"sources":sources,"calibration":calibration,"counts_by_run":counts,"indexing":"run_index and trace_index are zero-based in traces.tsv. audit_record and local_feature_id are one-based. Raw centroid ordinals are zero-based in original scan order.","members_sha256":members});
     let mut output = BufWriter::new(File::create(staging.join("provenance.json"))?);
     serde_json::to_writer_pretty(&mut output, &provenance)?;
     std::io::Write::flush(&mut output)?;

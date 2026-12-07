@@ -3,17 +3,26 @@ mod clock;
 pub(crate) mod evidence;
 mod group;
 mod input;
+mod join;
 mod matrix;
 mod progress;
 
 use crate::files::install;
 use anyhow::{Context, Result, ensure};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use input::{Inputs, Role};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Aligner {
+    /// Match on a landmark-validated retention-time axis.
+    Calibrated,
+    /// Join primary peaks by measured mass and native apex time.
+    Join,
+}
 
 #[derive(Parser)]
 #[command(about = "Quantify a batch of centroided analytical-standard acquisitions")]
@@ -25,6 +34,9 @@ pub struct Command {
     /// Resolve acquisition file paths relative to this directory.
     #[arg(long)]
     raw_root: PathBuf,
+    /// Choose how peaks are matched across acquisitions.
+    #[arg(long, value_enum, default_value = "calibrated")]
+    aligner: Aligner,
     /// Recover supported MS1 peaks in empty cells and retain a detections-only matrix.
     #[arg(long)]
     gap_fill: bool,
@@ -40,12 +52,13 @@ pub fn run(command: Command) -> Result<()> {
         "output already exists or is inaccessible"
     );
     ensure!(
-        inputs
-            .sources
-            .iter()
-            .filter(|source| source.role != Role::Blank)
-            .count()
-            >= 2,
+        command.aligner == Aligner::Join
+            || inputs
+                .sources
+                .iter()
+                .filter(|source| source.role != Role::Blank)
+                .count()
+                >= 2,
         "no_valid_reference: fewer than two nonblank acquisitions"
     );
     let parent = command
@@ -68,12 +81,15 @@ pub fn run(command: Command) -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     progress.stage("Aligning");
-    let calibration = clock::select(&runs, &inputs.manifest)?;
-    let clock = calibration.clock();
-    let mut matrix = matrix::detections(&runs, clock, &inputs.manifest);
+    let calibration = match command.aligner {
+        Aligner::Calibrated => Some(clock::select(&runs, &inputs.manifest)?),
+        Aligner::Join => None,
+    };
+    let axis = clock::TimeAxis::from(calibration.as_ref());
+    let mut matrix = matrix::detections(&runs, axis, &inputs.manifest);
     if command.gap_fill {
         progress.files("Filling gaps", runs.len());
-        matrix::fill_gaps(&inputs, &runs, clock, &mut matrix, || {
+        matrix::fill_gaps(&inputs, &runs, axis, &mut matrix, || {
             progress.file_completed()
         })?;
     }
@@ -82,7 +98,7 @@ pub fn run(command: Command) -> Result<()> {
         staging.path(),
         &inputs,
         &runs,
-        &calibration,
+        calibration.as_ref(),
         &matrix,
         command.gap_fill,
     )?;

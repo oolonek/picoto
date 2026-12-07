@@ -1,8 +1,9 @@
 use super::{
-    clock::Candidate,
+    clock::{Candidate, TimeAxis},
     evidence::Run,
     group::{self, Member},
     input::{Inputs, Manifest},
+    join::{self, Competition},
 };
 use crate::spectrum;
 use anyhow::{Context, Result};
@@ -47,23 +48,24 @@ pub(super) struct Matrix {
     pub rows: Vec<Row>,
     pub cells: Vec<Vec<Cell>>,
     pub conflicts: Vec<Conflict>,
+    pub competition: Vec<Competition>,
 }
 
 fn matches(
     first: Member,
     second: Member,
     runs: &[Run],
-    clock: &Candidate,
+    axis: TimeAxis<'_>,
     settings: &Manifest,
 ) -> bool {
     let left = first.get(runs);
     let right = second.get(runs);
     first.run != second.run
         && settings.same_mass(left.mass, right.mass)
-        && group::same_charge(left, right)
-        && clock.maps[first.run]
-            .forward(first.times(runs)[1])
-            .zip(clock.maps[second.run].forward(second.times(runs)[1]))
+        && (matches!(axis, TimeAxis::Native) || group::same_charge(left, right))
+        && axis
+            .forward(first.run, first.times(runs)[1])
+            .zip(axis.forward(second.run, second.times(runs)[1]))
             .is_some_and(|(first, second)| (first - second).abs() <= settings.match_rt_seconds)
 }
 fn rejection(
@@ -80,7 +82,7 @@ fn rejection(
         if members.iter().enumerate().any(|(index, &first)| {
             members[index + 1..]
                 .iter()
-                .any(|&second| !matches(first, second, runs, clock, settings))
+                .any(|&second| !matches(first, second, runs, TimeAxis::Calibrated(clock), settings))
         }) {
             return Some("bridge");
         }
@@ -141,7 +143,7 @@ fn excluded(
     let mut edges = Vec::new();
     for (index, &first) in members.iter().enumerate() {
         for &second in &members[index + 1..] {
-            if matches(first, second, runs, clock, settings) {
+            if matches(first, second, runs, TimeAxis::Calibrated(clock), settings) {
                 let position = |member: Member| {
                     clock.maps[member.run]
                         .forward(member.times(runs)[1])
@@ -191,7 +193,7 @@ fn calibrated_groups(
         }
     }
     let groups = group::components(eligible, runs, settings, |first, second| {
-        matches(first, second, runs, clock, settings)
+        matches(first, second, runs, TimeAxis::Calibrated(clock), settings)
     });
     let mut accepted = Vec::with_capacity(groups.len());
     for members in groups {
@@ -232,7 +234,7 @@ fn calibrated_groups(
 fn summarize_groups(
     accepted: Vec<Vec<Member>>,
     runs: &[Run],
-    clock: &Candidate,
+    axis: TimeAxis<'_>,
     settings: &Manifest,
 ) -> Vec<Row> {
     let mut rows = Vec::with_capacity(accepted.len());
@@ -240,16 +242,25 @@ fn summarize_groups(
         members.sort_by_key(|member| (member.run, runs[member.run].key(member.get(runs))));
         let mut masses = Vec::new();
         let mut times = Vec::new();
+        let mut mass_sum = 0.0;
+        let mut time_sum = 0.0;
         let mut bounds = [0.0_f64, f64::INFINITY];
         let mut apex = [0.0_f64, f64::INFINITY];
         let mut envelope = Some([f64::INFINITY, 0.0_f64]);
         for &member in &members {
             let mass = member.get(runs).mass;
             let [start, time, end] = member.times(runs);
-            let map = &clock.maps[member.run];
-            let aligned = map.forward(time).unwrap();
-            masses.push(mass);
-            times.push(aligned);
+            let aligned = axis.forward(member.run, time).unwrap();
+            match axis {
+                TimeAxis::Native => {
+                    mass_sum += mass;
+                    time_sum += time;
+                }
+                TimeAxis::Calibrated(_) => {
+                    masses.push(mass);
+                    times.push(aligned);
+                }
+            }
             let ratio = settings.match_ppm * 0.5e-6;
             bounds[0] = bounds[0]
                 .max((mass - settings.match_floor_da).min(mass * (1.0 - ratio) / (1.0 + ratio)));
@@ -259,12 +270,18 @@ fn summarize_groups(
             apex[1] = apex[1].min(aligned + settings.match_rt_seconds);
             envelope = envelope.and_then(|previous| {
                 Some([
-                    previous[0].min(map.forward(start)? - settings.match_rt_seconds),
-                    previous[1].max(map.forward(end)? + settings.match_rt_seconds),
+                    previous[0].min(axis.forward(member.run, start)? - settings.match_rt_seconds),
+                    previous[1].max(axis.forward(member.run, end)? + settings.match_rt_seconds),
                 ])
             });
         }
-        let (mass, time) = (group::median(&mut masses), group::median(&mut times));
+        let (mass, time) = match axis {
+            TimeAxis::Native => (
+                mass_sum / members.len() as f64,
+                time_sum / members.len() as f64,
+            ),
+            TimeAxis::Calibrated(_) => (group::median(&mut masses), group::median(&mut times)),
+        };
         rows.push(Row {
             members,
             mass,
@@ -368,9 +385,36 @@ fn raw_maxima(
     Ok(())
 }
 
-pub(super) fn detections(runs: &[Run], clock: &Candidate, settings: &Manifest) -> Matrix {
-    let (groups, conflicts) = calibrated_groups(runs, clock, settings);
-    let rows = summarize_groups(groups, runs, clock, settings);
+pub(super) fn detections(runs: &[Run], axis: TimeAxis<'_>, settings: &Manifest) -> Matrix {
+    let (groups, conflicts, competition) = match axis {
+        TimeAxis::Calibrated(clock) => {
+            let (groups, conflicts) = calibrated_groups(runs, clock, settings);
+            (groups, conflicts, Vec::new())
+        }
+        TimeAxis::Native => {
+            let mut conflicts = Vec::new();
+            let eligible = group::primary(runs).filter(|member| {
+                let trace = member.get(runs);
+                if trace.lapse || trace.contested {
+                    conflicts.push(Conflict {
+                        reason: if trace.lapse {
+                            "scan_lapse"
+                        } else {
+                            "contested"
+                        },
+                        members: vec![*member],
+                        edges: Vec::new(),
+                    });
+                    false
+                } else {
+                    true
+                }
+            });
+            let (groups, competition) = join::groups(runs, settings, eligible);
+            (groups, conflicts, competition)
+        }
+    };
+    let rows = summarize_groups(groups, runs, axis, settings);
     let cells = rows
         .iter()
         .map(|row| {
@@ -390,13 +434,14 @@ pub(super) fn detections(runs: &[Run], clock: &Candidate, settings: &Manifest) -
         rows,
         cells,
         conflicts,
+        competition,
     }
 }
 
 pub(super) fn fill_gaps(
     inputs: &Inputs,
     runs: &[Run],
-    clock: &Candidate,
+    axis: TimeAxis<'_>,
     matrix: &mut Matrix,
     file_completed: impl Fn(),
 ) -> Result<()> {
@@ -405,13 +450,13 @@ pub(super) fn fill_gaps(
         rows,
         cells,
         conflicts,
+        ..
     } = matrix;
     for (run_index, run) in runs.iter().enumerate() {
         if cells.iter().all(|row| row[run_index].member.is_some()) {
             file_completed();
             continue;
         }
-        let map = &clock.maps[run_index];
         let mut trace_order: Vec<_> = (0..run.traces.len()).collect();
         trace_order
             .sort_by(|&first, &second| run.traces[first].mass.total_cmp(&run.traces[second].mass));
@@ -422,11 +467,17 @@ pub(super) fn fill_gaps(
                 continue;
             }
             cell.state = "unassessable";
-            cell.reason = "calibration";
-            let Some(raw_apex) = map.inverse_interval(row.apex) else {
+            cell.reason = if matches!(axis, TimeAxis::Native) {
+                "coverage"
+            } else {
+                "calibration"
+            };
+            let Some(raw_apex) = axis.inverse_interval(run_index, row.apex) else {
                 continue;
             };
-            cell.bounds = row.envelope.and_then(|range| map.inverse_interval(range));
+            cell.bounds = row
+                .envelope
+                .and_then(|range| axis.inverse_interval(run_index, range));
             if let Some(bounds) = cell.bounds {
                 if coverage(run, bounds, row.masses, settings) {
                     cell.state = "missing";
@@ -453,7 +504,7 @@ pub(super) fn fill_gaps(
                     || !row
                         .members
                         .iter()
-                        .all(|&seed| matches(member, seed, runs, clock, settings))
+                        .all(|&seed| matches(member, seed, runs, axis, settings))
                 {
                     continue;
                 }
@@ -462,7 +513,7 @@ pub(super) fn fill_gaps(
                 }
                 *claim_counts.entry(trace_index).or_default() += 1;
                 cell.alternatives.push(member);
-                if !map.supports_raw([first, last]) {
+                if !axis.supports_raw(run_index, [first, last]) {
                     unsuitable = Some("calibration");
                 } else if trace.lapse || !coverage(run, [first, last], row.masses, settings) {
                     unsuitable = Some("coverage");
@@ -518,7 +569,7 @@ pub(super) fn fill_gaps(
         for &member in &recovered {
             if recovered
                 .iter()
-                .any(|&other| other != member && !matches(member, other, runs, clock, settings))
+                .any(|&other| other != member && !matches(member, other, runs, axis, settings))
             {
                 let cell = &mut by_run[member.run];
                 cell.state = "ambiguous";

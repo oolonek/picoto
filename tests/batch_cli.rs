@@ -1777,3 +1777,119 @@ fn an_unused_inner_knot_can_check_two_empty_adjacent_intervals_without_changing_
         }
     }
 }
+
+#[test]
+fn native_join_scores_competing_apices_without_landmarks_and_preserves_singletons() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    clock_fixture(
+        root,
+        &[
+            (
+                "A",
+                "sample",
+                vec![
+                    (300.0, 60, STRONG),
+                    (300.001953125, 70, STRONG),
+                    (410.0, 115, STRONG),
+                    (450.0, 90, STRONG),
+                    (550.0, 80, STRONG),
+                    (600.0, 50, STRONG),
+                ],
+            ),
+            (
+                "B",
+                "blank",
+                vec![
+                    (300.001953125, 61, STRONG),
+                    (410.0, 130, STRONG),
+                    (450.00390625, 100, STRONG),
+                    (550.0, 82, WEAK),
+                    (600.005, 50, STRONG),
+                ],
+            ),
+        ],
+    );
+    settings(root, |method| {
+        method["match_rt_seconds"] = 10.into();
+        method["match_ppm"] = 0.into();
+        method["match_floor_da"] = 0.00390625.into();
+    });
+    let output = batch_command(root)
+        .args(["--aligner", "join"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bundle = root.join("bundle");
+    let metadata = provenance(root);
+    assert_eq!(metadata["aligner"], "join");
+    assert!(metadata["calibration"].is_null() && metadata["reference_acquisition"].is_null());
+    let detections: Vec<_> = table(&bundle.join("observations.tsv"))
+        .into_iter()
+        .filter(|cell| cell["state"] == "detected")
+        .collect();
+    assert_eq!(detections.len(), 10);
+    assert!(
+        detections
+            .iter()
+            .all(|cell| cell["aligned_rt_seconds"] == cell["raw_rt_seconds"]
+                && cell["area"] == "162")
+    );
+    let feature = |name: &str, mass: f64, time: &str| {
+        &detections
+            .iter()
+            .find(|cell| {
+                cell["acquisition_id"] == name
+                    && (cell["mz"].parse::<f64>().unwrap() - mass).abs() < 1e-7
+                    && cell["raw_rt_seconds"] == time
+            })
+            .unwrap()["batch_feature_id"]
+    };
+    assert_eq!(
+        feature("B", 300.001953125, "61"),
+        feature("A", 300.001953125, "70")
+    );
+    assert_ne!(feature("B", 300.001953125, "61"), feature("A", 300.0, "60"));
+    assert_eq!(feature("B", 450.00390625, "100"), feature("A", 450.0, "90"));
+    assert_ne!(feature("B", 410.0, "130"), feature("A", 410.0, "115"));
+    assert_ne!(feature("B", 600.005, "50"), feature("A", 600.0, "50"));
+    let alternatives = table(&bundle.join("join-competition.tsv"));
+    assert_eq!(alternatives.len(), 2);
+    assert_eq!(
+        alternatives
+            .iter()
+            .filter(|edge| edge["selected"] == "true")
+            .count(),
+        1
+    );
+    let primary = fs::read(bundle.join("matrix.tsv")).unwrap();
+    fs::rename(&bundle, root.join("primary")).unwrap();
+    let filled = batch_command(root)
+        .args(["--aligner", "join", "--gap-fill"])
+        .output()
+        .unwrap();
+    assert!(
+        filled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&filled.stderr)
+    );
+    assert_eq!(
+        primary,
+        fs::read(bundle.join("matrix.detected.tsv")).unwrap()
+    );
+    let recovery = table(&bundle.join("observations.tsv"))
+        .into_iter()
+        .find(|cell| cell["state"] == "recovered" && cell["mz"] == "550")
+        .unwrap();
+    assert_eq!(
+        (
+            &recovery["acquisition_id"][..],
+            &recovery["raw_rt_seconds"][..]
+        ),
+        ("B", "82")
+    );
+}
