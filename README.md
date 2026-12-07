@@ -20,9 +20,11 @@ After the overview, follow the [processing guide](TECHNICAL.md#processing-raw-fi
 
 Use [`picoto batch`](TECHNICAL.md#batch-quantification) to align centroided LC-MS acquisitions into one feature table.
 
+Use [`picoto ms2-evidence`](TECHNICAL.md#additional-ms2-evidence) to link original fragmentation scans to detected peaks in a finished batch.
+
 ## Learn more
 
-The [technical guide](TECHNICAL.md) covers feature selection, MS2 scan handling, output formats, batch quantification, terminal viewer controls, and verification limits.
+The [technical guide](TECHNICAL.md) covers feature selection, MS2 scan handling, output formats, batch quantification, additional MS2 evidence, terminal viewer controls, and verification limits.
 
 Picoto is available under either the [MIT license](LICENSE-MIT) or the [Apache 2.0 license](LICENSE-APACHE).
 
