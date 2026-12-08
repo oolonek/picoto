@@ -122,9 +122,31 @@ fn number(value: Option<impl ToString>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
 
+/// Writes a local block to every output under a batch-level `FEATURE_ID` and returns the SHA-256 of the rewritten block.
+fn relabel(
+    outputs: &mut [&mut dyn Write],
+    block: &[u8],
+    local: usize,
+    identifier: &str,
+) -> Result<String> {
+    let prefix = format!("BEGIN IONS\nFEATURE_ID={local}\n");
+    let rest = block
+        .strip_prefix(prefix.as_bytes())
+        .context("source block local FEATURE_ID mismatch")?;
+    let header = format!("BEGIN IONS\nFEATURE_ID={identifier}\n");
+    for output in outputs {
+        output.write_all(header.as_bytes())?;
+        output.write_all(rest)?;
+    }
+    let mut hash = Sha256::new();
+    hash.update(header);
+    hash.update(rest);
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 fn copy_spectrum(
     source: &mut File,
-    output: &mut impl Write,
+    outputs: &mut [&mut dyn Write],
     buffer: &mut Vec<u8>,
     block: &SourceBlock,
     local: usize,
@@ -134,17 +156,7 @@ fn copy_spectrum(
     buffer.resize(block.bytes, 0);
     source.read_exact(buffer)?;
     ensure!(digest(buffer) == block.digest, "source MS2 block changed");
-    let prefix = format!("BEGIN IONS\nFEATURE_ID={local}\n");
-    let rest = buffer
-        .strip_prefix(prefix.as_bytes())
-        .context("source block local FEATURE_ID mismatch")?;
-    let header = format!("BEGIN IONS\nFEATURE_ID={identifier}\n");
-    output.write_all(header.as_bytes())?;
-    output.write_all(rest)?;
-    let mut hash = Sha256::new();
-    hash.update(header);
-    hash.update(rest);
-    Ok(format!("{:x}", hash.finalize()))
+    relabel(outputs, buffer, local, identifier)
 }
 
 /// Keeps native annotation spectra outside the quantitative matrix when their placement is unsupported.
@@ -222,7 +234,7 @@ fn unplaced_spectra(staging: &Path, runs: &[Run], matrix: &Matrix, batch_id: &st
             let block = &run.blocks[local - 1];
             let checksum = copy_spectrum(
                 &mut source,
-                &mut output,
+                &mut [&mut output],
                 &mut buffer,
                 block,
                 local,
@@ -253,8 +265,22 @@ fn unplaced_spectra(staging: &Path, runs: &[Run], matrix: &Matrix, batch_id: &st
     Ok(())
 }
 
+/// Writes the representative MS2 block of each row, the same block paired with its MS1 isotope block, and their ledgers.
 fn spectra(staging: &Path, runs: &[Run], matrix: &Matrix, identifiers: &[String]) -> Result<()> {
     let mut output = BufWriter::new(File::create(staging.join("batch_ms2.mgf"))?);
+    let mut paired = BufWriter::new(File::create(staging.join("batch_sirius.mgf"))?);
+    let mut isotopes = table(
+        &staging.join("batch_sirius.tsv"),
+        &[
+            "batch_feature_id",
+            "acquisition_id",
+            "trace_index",
+            "audit_record",
+            "local_feature_id",
+            "apex_scan_id",
+            "ms1_block_sha256",
+        ],
+    )?;
     let mut links = table(
         &staging.join("spectra.tsv"),
         &[
@@ -299,8 +325,25 @@ fn spectra(staging: &Path, runs: &[Run], matrix: &Matrix, identifiers: &[String]
                     cached = Some((member.run, File::open(staging.join(&run.block_path))?));
                 }
                 let source = &mut cached.as_mut().unwrap().1;
-                rewritten_digest =
-                    copy_spectrum(source, &mut output, &mut buffer, block, local, identifier)?;
+                let isotope_digest =
+                    relabel(&mut [&mut paired], &block.isotope_block, local, identifier)?;
+                rewritten_digest = copy_spectrum(
+                    source,
+                    &mut [&mut output, &mut paired],
+                    &mut buffer,
+                    block,
+                    local,
+                    identifier,
+                )?;
+                isotopes.write_record([
+                    identifier,
+                    &run.id,
+                    &member.trace.to_string(),
+                    &trace.audit_record.to_string(),
+                    &local.to_string(),
+                    &run.scans[trace.points[trace.apex_index].0].id,
+                    &isotope_digest,
+                ])?;
                 selected = true;
             }
             for (index, native) in block.scans.iter().enumerate() {
@@ -324,7 +367,9 @@ fn spectra(staging: &Path, runs: &[Run], matrix: &Matrix, identifiers: &[String]
         }
     }
     output.flush()?;
+    paired.flush()?;
     links.flush()?;
+    isotopes.flush()?;
     Ok(())
 }
 

@@ -62,16 +62,25 @@ fn spectrum(
     Ok(())
 }
 
+fn filename(input: &Path) -> &str {
+    input
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+}
+
+/// Writes the MS1 isotope block that the paired output places before a feature's MS2 block.
+pub fn write_ms1(writer: &mut dyn Write, feature: &Feature, input: &Path) -> Result<()> {
+    spectrum(writer, feature, filename(input), 1, &feature.ms1)
+}
+
 pub fn write_mgf(
     writer: &mut dyn Write,
     features: &[Feature],
     input: &Path,
     include_ms1: bool,
 ) -> Result<()> {
-    let filename = input
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown");
+    let filename = filename(input);
     for feature in features {
         if include_ms1 {
             spectrum(writer, feature, filename, 1, &feature.ms1)?;

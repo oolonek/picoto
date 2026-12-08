@@ -120,6 +120,8 @@ pub(super) struct SourceBlock {
     pub bytes: usize,
     pub digest: String,
     pub scans: Vec<String>,
+    /// MS1 isotope block of the same local feature, with the local `FEATURE_ID`.
+    pub isotope_block: Vec<u8>,
 }
 pub(super) struct Run {
     pub id: String,
@@ -184,6 +186,8 @@ impl Run {
         let mut blocks = Vec::with_capacity(features.len());
         let mut buffer = Vec::new();
         for feature in features {
+            let mut isotope_block = Vec::new();
+            output::write_ms1(&mut isotope_block, &feature, &source.path)?;
             buffer.clear();
             output::write_mgf(
                 &mut buffer,
@@ -197,6 +201,7 @@ impl Run {
                 bytes: buffer.len(),
                 digest: digest(&buffer),
                 scans: feature.scan_ids,
+                isotope_block,
             });
             offset += u64::try_from(buffer.len())?;
         }
