@@ -1893,3 +1893,145 @@ fn native_join_scores_competing_apices_without_landmarks_and_preserves_singleton
         ("B", "82")
     );
 }
+
+const FAINT: [f64; 5] = [0.1, 1.5, 5.0, 1.5, 0.1];
+
+fn blocks(text: &str) -> Vec<&str> {
+    text.split_inclusive("END IONS\n\n").collect()
+}
+
+fn peak_lines(block: &str) -> Vec<&str> {
+    block
+        .lines()
+        .filter(|line| line.starts_with(|first: char| first.is_ascii_digit()))
+        .collect()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+#[test]
+fn paired_file_prefixes_each_representative_spectrum_with_its_local_isotope_block() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let spacing = 1.003_355;
+    manifest(&root.join("project"), &[("A", "sample"), ("B", "sample")]);
+    raw(
+        &root.join("volume/A.mzXML"),
+        1,
+        &[
+            (300.0, 60, STRONG),
+            (300.0 + spacing, 60, FAINT),
+            (350.0, 100, STRONG),
+            (350.0 + spacing, 100, FAINT),
+            (450.0, 130, STRONG),
+        ],
+        None,
+        &[(60, 300.0, 901)],
+    );
+    raw(
+        &root.join("volume/B.mzXML"),
+        1,
+        &[
+            (300.0, 60, STRONG),
+            (300.0 + spacing, 60, [0.1, 2.0, 8.0, 2.0, 0.1]),
+            (350.0, 100, STRONG),
+            (450.0, 130, STRONG),
+        ],
+        None,
+        &[(100, 350.0, 902)],
+    );
+    let output = batch_command(root)
+        .args(["--aligner", "join"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bundle = root.join("bundle");
+    let rows = table(&bundle.join("matrix.tsv"));
+    assert_eq!(rows.len(), 3);
+    let sources = [(300.0, "A", "60"), (350.0, "B", "100")];
+    let source = |row: &std::collections::BTreeMap<String, String>| {
+        let mass = row["mz"].parse::<f64>().unwrap();
+        sources.iter().find(|(target, _, _)| *target == mass)
+    };
+
+    let mut expected = String::new();
+    for row in &rows {
+        let Some((_, run, _)) = source(row) else {
+            continue;
+        };
+        let single = Command::new(env!("CARGO_BIN_EXE_picoto"))
+            .arg(root.join(format!("volume/{run}.mzXML")))
+            .arg(root.join("single"))
+            .args(["--min-height", "40", "--max-ms2-rt-offset", "2"])
+            .output()
+            .unwrap();
+        assert!(
+            single.status.success(),
+            "{}",
+            String::from_utf8_lossy(&single.stderr)
+        );
+        let local = fs::read_to_string(root.join(format!("single/{run}_sirius.mgf"))).unwrap();
+        assert_eq!(blocks(&local).len(), 2);
+        expected.push_str(&local.replace(
+            "FEATURE_ID=1\n",
+            &format!("FEATURE_ID={}\n", row["batch_feature_id"]),
+        ));
+    }
+    let paired = fs::read_to_string(bundle.join("batch_sirius.mgf")).unwrap();
+    assert_eq!(paired, expected);
+
+    let fragment_text = fs::read_to_string(bundle.join("batch_ms2.mgf")).unwrap();
+    let fragment_blocks = blocks(&fragment_text);
+    let paired_blocks = blocks(&paired);
+    assert_eq!(paired_blocks.len(), 4);
+    let ledger = table(&bundle.join("batch_sirius.tsv"));
+    assert_eq!(ledger.len(), 2);
+    for row in &rows {
+        let identifier = &row["batch_feature_id"];
+        let label = format!("FEATURE_ID={identifier}\n");
+        let Some(&(mass, run, apex_scan)) = source(row) else {
+            assert!(!paired.contains(&label));
+            continue;
+        };
+        let position = paired_blocks
+            .iter()
+            .position(|block| block.contains(&label))
+            .unwrap();
+        let (survey, fragments) = (paired_blocks[position], paired_blocks[position + 1]);
+        assert!(survey.contains("\nMSLEVEL=1\n"));
+        assert!(fragments.contains(&label) && fragments.contains("\nMSLEVEL=2\n"));
+        assert!(fragment_blocks.contains(&fragments));
+        assert_eq!(
+            peak_lines(survey),
+            if mass == 300.0 {
+                vec!["300.00000000 100.000", "301.00335500 5.000"]
+            } else {
+                vec!["350.00000000 100.000"]
+            }
+        );
+        let record = ledger
+            .iter()
+            .find(|record| record["batch_feature_id"] == *identifier)
+            .unwrap();
+        assert_eq!(
+            (
+                &record["acquisition_id"][..],
+                &record["local_feature_id"][..],
+                &record["apex_scan_id"][..],
+                &record["ms1_block_sha256"][..],
+            ),
+            (run, "1", apex_scan, &sha256(survey.as_bytes())[..])
+        );
+    }
+    assert_eq!(
+        provenance(root)["members_sha256"]["batch_sirius.mgf"],
+        sha256(paired.as_bytes())
+    );
+}
