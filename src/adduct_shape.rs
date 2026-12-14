@@ -1,18 +1,23 @@
-use super::raw::Profile;
+pub(crate) const MIN_SHARED: usize = 5;
+pub(crate) const MIN_FLANK: usize = 2;
+pub(crate) const MIN_FRACTION: f64 = 0.8;
 
-pub(super) const MIN_SHARED: usize = 5;
-pub(super) const MIN_FLANK: usize = 2;
-pub(super) const MIN_FRACTION: f64 = 0.8;
+/// Measured intensities of one trace keyed by zero-based native MS1 scan index, in scan order.
+pub(crate) struct Profile {
+    pub points: Vec<(usize, f64)>,
+    /// Scan index of the apex.
+    pub apex: usize,
+}
 
 #[derive(Clone, Copy, Eq, PartialEq, clap::ValueEnum, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(super) enum Coverage {
+pub(crate) enum Coverage {
     WholeTrace,
     SharedCore,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct CoreCounts {
+pub(crate) struct CoreCounts {
     pub shared: usize,
     pub first: usize,
     pub second: usize,
@@ -62,7 +67,7 @@ fn coverage_counts(first: &Profile, second: &Profile, heights: [f64; 2]) -> Opti
     })
 }
 
-pub(super) struct Shape {
+pub(crate) struct Shape {
     pub shared: usize,
     pub fraction: f64,
     pub pearson: Option<f64>,
@@ -70,7 +75,7 @@ pub(super) struct Shape {
 }
 
 /// Compares only observed centroids on the same native MS1 scans, including both peak flanks.
-pub(super) fn compare(
+pub(crate) fn compare(
     first: &Profile,
     second: &Profile,
     heights: [f64; 2],

@@ -1,3 +1,4 @@
+mod adduct_shape;
 mod adducts;
 mod batch;
 mod explore;
@@ -12,6 +13,7 @@ mod feature_table;
 mod feature_view;
 mod files;
 mod inspect;
+mod ion_forms;
 mod ms2_evidence;
 mod mzml;
 mod mzxml;
@@ -417,29 +419,37 @@ fn process(
         .and_then(|s| s.to_str())
         .context("non-Unicode file stem")?;
     let mut table = tempfile::NamedTempFile::new_in(&folder)?;
-    let features = {
+    let detection = {
         let mut writer = BufWriter::new(table.as_file_mut());
-        let features = feature::detect(input, settings, &mut writer)?;
+        let detection = feature::detect(input, settings, &mut writer)?;
         writer.flush()?;
-        features
+        detection
     };
+    let features = &detection.features;
     let paired = folder.join(format!("{stem}_sirius.mgf"));
     let ms2 = folder.join(format!("{stem}_ms2.mgf"));
     let audit = folder.join(format!("{stem}_features.tsv"));
     let list = folder.join(format!("{stem}_feature_list.tsv"));
+    let ion_forms_path = folder.join(format!("{stem}_ion_forms.tsv"));
+    let mut ion_forms_temp = tempfile::NamedTempFile::new_in(&folder)?;
+    {
+        let mut writer = BufWriter::new(ion_forms_temp.as_file_mut());
+        ion_forms::write(&mut writer, &detection.ion_evidence)?;
+        writer.flush()?;
+    }
     let mut list_temp = tempfile::NamedTempFile::new_in(&folder)?;
     {
         let mut writer = BufWriter::new(list_temp.as_file_mut());
-        feature_table::write(&mut writer, &features, data_points, settings.compute_fwhm)?;
+        feature_table::write(&mut writer, features, data_points, settings.compute_fwhm)?;
         writer.flush()?;
     }
     let paired_temp = if matches!(mode, OutputMode::Paired | OutputMode::Both) {
-        Some(persist_mgf(&paired, &features, input, true)?)
+        Some(persist_mgf(&paired, features, input, true)?)
     } else {
         None
     };
     let ms2_temp = if matches!(mode, OutputMode::Ms2 | OutputMode::Both) {
-        Some(persist_mgf(&ms2, &features, input, false)?)
+        Some(persist_mgf(&ms2, features, input, false)?)
     } else {
         None
     };
@@ -454,6 +464,9 @@ fn process(
     list_temp
         .persist(&list)
         .with_context(|| format!("publishing {}", list.display()))?;
+    ion_forms_temp
+        .persist(&ion_forms_path)
+        .with_context(|| format!("publishing {}", ion_forms_path.display()))?;
     table
         .persist(&audit)
         .with_context(|| format!("publishing {}", audit.display()))?;

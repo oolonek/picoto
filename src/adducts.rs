@@ -2,10 +2,10 @@
 mod input;
 #[path = "adduct_raw.rs"]
 mod raw;
-#[path = "adduct_shape.rs"]
-mod shape;
 
+use crate::adduct_shape as shape;
 use crate::files::{digest, install, table};
+use crate::ion_forms::{Forms, NEGATIVE, POSITIVE};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
@@ -46,20 +46,6 @@ pub(crate) struct Command {
     #[arg(long, default_value_t = 2)]
     min_injections: usize,
 }
-
-type Forms = [(&'static str, f64); 4];
-const POSITIVE: Forms = [
-    ("[M+H]+", 1.007276467),
-    ("[M+NH4]+", 18.033825553),
-    ("[M+Na]+", 22.989220702),
-    ("[M+K]+", 38.963157906),
-];
-const NEGATIVE: Forms = [
-    ("[M-H]-", -1.007276467),
-    ("[M+Cl]-", 34.969401262),
-    ("[M+HCOO]-", 44.998202851),
-    ("[M+CH3COO]-", 59.013852915),
-];
 
 #[derive(Default)]
 struct Pair {
@@ -609,6 +595,7 @@ pub(crate) fn run(command: Command) -> Result<()> {
         include_str!("adduct_raw.rs"),
         include_str!("adduct_shape.rs"),
         include_str!("adduct_batch.rs"),
+        include_str!("ion_forms.rs"),
         include_str!("files.rs"),
         include_str!("spectrum.rs"),
         include_str!("mzml.rs"),

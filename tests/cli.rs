@@ -88,6 +88,7 @@ fn paired_mode_picks_chromatographic_feature_and_audits_rejections() {
             "peak_area",
             "isotope_peaks",
             "quality_score",
+            "ion_form",
         ]
     );
     let rows = table.records().collect::<Result<Vec<_>, _>>().unwrap();
@@ -526,6 +527,7 @@ fn optional_peak_metrics_follow_ms1_trace_in_ms2_only_mode() {
             "quality_score",
             "ms1_data_points",
             "fwhm_seconds",
+            "ion_form",
         ]
     );
     let rows = reader.records().collect::<Result<Vec<_>, _>>().unwrap();
@@ -589,7 +591,8 @@ fn fwhm_is_blank_if_the_trace_never_falls_below_half_height() {
             "peak_area",
             "isotope_peaks",
             "quality_score",
-            "fwhm_seconds"
+            "fwhm_seconds",
+            "ion_form",
         ]
     );
     let rows = reader.records().collect::<Result<Vec<_>, _>>().unwrap();
