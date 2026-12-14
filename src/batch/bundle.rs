@@ -29,6 +29,8 @@ fn algorithm_digest() -> String {
         include_str!("bundle.rs"),
         include_str!("../files.rs"),
         include_str!("../feature.rs"),
+        include_str!("../ion_forms.rs"),
+        include_str!("../adduct_shape.rs"),
         include_str!("../output.rs"),
         include_str!("../spectrum.rs"),
         include_str!("../mzml.rs"),

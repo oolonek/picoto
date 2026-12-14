@@ -2,7 +2,7 @@ use super::input::{Inputs, Role};
 use crate::{
     feature, feature_table,
     files::{digest, file_digest},
-    output,
+    ion_forms, output,
     spectrum::Spectrum,
 };
 use anyhow::{Context, Result, ensure};
@@ -172,14 +172,19 @@ impl Run {
             .and_then(|value| value.to_str())
             .context("invalid raw file stem")?;
         let mut audit = BufWriter::new(File::create(folder.join(format!("{stem}_features.tsv")))?);
-        let features =
+        let detection =
             feature::detect_with_capture(&source.path, settings, &mut audit, Some(&mut capture))?;
         audit.flush()?;
+        let features = detection.features;
         let mut list = BufWriter::new(File::create(
             folder.join(format!("{stem}_feature_list.tsv")),
         )?);
         feature_table::write(&mut list, &features, true, false)?;
         list.flush()?;
+        let mut ion_evidence =
+            BufWriter::new(File::create(folder.join(format!("{stem}_ion_forms.tsv")))?);
+        ion_forms::write(&mut ion_evidence, &detection.ion_evidence)?;
+        ion_evidence.flush()?;
         let block_path = format!("runs/{}/{stem}_ms2.mgf", entry.acquisition_id);
         let mut writer = BufWriter::new(File::create(staging.join(&block_path))?);
         let mut offset = 0;

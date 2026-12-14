@@ -1,3 +1,4 @@
+use crate::adduct_shape::Profile;
 use crate::files::file_digest;
 use crate::spectrum::read_spectra;
 use anyhow::{Context, Result, ensure};
@@ -12,11 +13,6 @@ pub(super) struct TraceRequest {
     pub apex_scan_id: String,
     pub native_apex_seconds: f64,
     pub height: f64,
-}
-
-pub(super) struct Profile {
-    pub points: Vec<(usize, f64)>,
-    pub apex: usize,
 }
 
 fn verify_digest(path: &Path, expected: &str) -> Result<()> {

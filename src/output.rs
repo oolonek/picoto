@@ -31,6 +31,9 @@ fn spectrum(
         feature.charge,
         if feature.polarity < 0 { '-' } else { '+' }
     )?;
+    if let Some(form) = feature.ion_form {
+        writeln!(writer, "ION={form}")?;
+    }
     writeln!(writer, "RTINSECONDS={:.4}", feature.rt_seconds)?;
     if level == 1 {
         writeln!(writer, "SPECTYPE=CORRELATED MS")?;

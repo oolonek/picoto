@@ -2,7 +2,11 @@ use std::{collections::HashMap, io::Write, path::Path};
 
 use anyhow::{Context, Result, bail};
 
-use crate::spectrum::{self, Peak, Spectrum};
+use crate::{
+    adduct_shape::Profile,
+    ion_forms::{self, Ion},
+    spectrum::{self, Peak, Spectrum},
+};
 
 const BIN_WIDTH: f64 = 0.01;
 
@@ -52,6 +56,8 @@ struct Trace {
     fwhm_samples: Option<Vec<(f64, f64)>>,
     apex_sample_index: usize,
     points: Vec<(usize, usize)>,
+    /// Zero-based MS1 scan index and intensity of every contributing centroid.
+    profile: Vec<(usize, f64)>,
     contested: bool,
     lapse: bool,
 }
@@ -77,6 +83,7 @@ impl Trace {
             fwhm_samples: compute_fwhm.then(|| vec![(rt, peak.intensity)]),
             apex_sample_index: 0,
             points: Vec::new(),
+            profile: Vec::new(),
             contested: false,
             lapse: false,
         }
@@ -312,6 +319,14 @@ pub struct Feature {
     pub charge: i32,
     pub polarity: i8,
     pub collision_energy: Option<f64>,
+    /// SIRIUS ion form supported by a correlated partner ion in the same injection.
+    pub ion_form: Option<&'static str>,
+}
+
+/// Accepted features of one acquisition and the ion-form evidence behind their labels.
+pub(crate) struct Detection {
+    pub features: Vec<Feature>,
+    pub ion_evidence: Vec<ion_forms::Evidence>,
 }
 
 struct Detector<'a> {
@@ -324,6 +339,7 @@ struct Detector<'a> {
     features: Vec<Feature>,
     polarity: Option<i8>,
     capture: Option<&'a mut crate::batch::evidence::Capture>,
+    ions: Vec<Ion>,
 }
 
 impl Detector<'_> {
@@ -346,9 +362,12 @@ impl Detector<'_> {
             && trace.contrast() >= self.settings.min_contrast
             && trace.apex > trace.first_intensity
             && trace.apex > trace.last_intensity;
+        // Without a batch capture, a contested trace keeps its audit reason and area and is only
+        // excluded from ion pairs.
+        let audited_contest = trace.contested && self.capture.is_some();
         let reason = if trace.lapse {
             "scan_lapse"
-        } else if trace.contested {
+        } else if audited_contest {
             "ambiguous_centroids"
         } else if trace.scans < self.settings.min_scans {
             "too_few_ms1_scans"
@@ -409,6 +428,25 @@ impl Detector<'_> {
                     .max(1),
                 polarity: best.polarity,
                 collision_energy: best.precursor.as_ref().and_then(|p| p.collision_energy),
+                ion_form: None,
+            });
+        }
+        if trace.apex >= self.settings.min_height
+            && trace.scans >= self.settings.min_scans
+            && !trace.lapse
+            && !trace.contested
+        {
+            let feature = (reason == "accepted").then(|| self.features.len() - 1);
+            self.ions.push(Ion {
+                mz: trace.mz,
+                apex_seconds: trace.apex_rt,
+                height: trace.apex,
+                profile: Profile {
+                    apex: trace.profile[trace.apex_sample_index].0,
+                    points: std::mem::take(&mut trace.profile),
+                },
+                multiply_charged: feature.is_some_and(|index| self.features[index].charge > 1),
+                feature,
             });
         }
         if let Some(capture) = self.capture.as_deref_mut() {
@@ -457,7 +495,7 @@ impl Detector<'_> {
             contrast,
             trace.scans,
         )?;
-        if !trace.lapse && !trace.contested {
+        if !trace.lapse && !audited_contest {
             write!(self.table, "{:.1}", trace.area)?;
         }
         writeln!(
@@ -540,22 +578,16 @@ impl Detector<'_> {
                             if trace.last_scan != self.scan_index
                                 && error <= self.settings.tolerance(peak.mz)
                             {
-                                if self.capture.is_some() {
-                                    let following = &spectrum.peaks[ordinal + 1..];
-                                    let reachable = |candidate: &Peak| {
-                                        candidate.mz - trace.mz
-                                            <= self.settings.tolerance(candidate.mz)
-                                    };
-                                    if following.first().is_some_and(reachable) {
-                                        contested_end = contested_end.max(
-                                            ordinal + 1 + following.partition_point(reachable),
-                                        );
-                                        competitors.push(idx);
-                                    }
+                                let following = &spectrum.peaks[ordinal + 1..];
+                                let reachable = |candidate: &Peak| {
+                                    candidate.mz - trace.mz <= self.settings.tolerance(candidate.mz)
+                                };
+                                if following.first().is_some_and(reachable) {
+                                    contested_end = contested_end
+                                        .max(ordinal + 1 + following.partition_point(reachable));
+                                    competitors.push(idx);
                                 }
-                                if self.capture.is_some()
-                                    && let Some((previous, _)) = best
-                                {
+                                if let Some((previous, _)) = best {
                                     competitors.push(previous);
                                     competitors.push(idx);
                                 }
@@ -617,18 +649,19 @@ impl Detector<'_> {
                 self.bins.entry(bin).or_default().push(idx);
                 idx
             };
+            let trace = self.active[index].as_mut().unwrap();
+            let tolerance = self.settings.tolerance(peak.mz);
+            trace.contested |= ordinal < contested_end
+                || !competitors.is_empty()
+                || ordinal
+                    .checked_sub(1)
+                    .is_some_and(|previous| peak.mz - spectrum.peaks[previous].mz <= tolerance)
+                || spectrum
+                    .peaks
+                    .get(ordinal + 1)
+                    .is_some_and(|next| next.mz - peak.mz <= tolerance);
+            trace.profile.push((self.scan_index - 1, peak.intensity));
             if let Some(capture) = self.capture.as_ref() {
-                let trace = self.active[index].as_mut().unwrap();
-                let tolerance = self.settings.tolerance(peak.mz);
-                trace.contested |= ordinal < contested_end
-                    || !competitors.is_empty()
-                    || ordinal
-                        .checked_sub(1)
-                        .is_some_and(|previous| peak.mz - spectrum.peaks[previous].mz <= tolerance)
-                    || spectrum
-                        .peaks
-                        .get(ordinal + 1)
-                        .is_some_and(|next| next.mz - peak.mz <= tolerance);
                 trace.points.push((
                     self.scan_index - 1,
                     capture.ordinals.get(ordinal).copied().unwrap_or(ordinal),
@@ -684,7 +717,7 @@ impl Detector<'_> {
     }
 }
 
-pub fn detect(path: &Path, settings: &Settings, table: &mut dyn Write) -> Result<Vec<Feature>> {
+pub(crate) fn detect(path: &Path, settings: &Settings, table: &mut dyn Write) -> Result<Detection> {
     detect_with_capture(path, settings, table, None)
 }
 
@@ -693,7 +726,7 @@ pub(crate) fn detect_with_capture(
     settings: &Settings,
     table: &mut dyn Write,
     capture: Option<&mut crate::batch::evidence::Capture>,
-) -> Result<Vec<Feature>> {
+) -> Result<Detection> {
     writeln!(
         table,
         "feature_id\tmz\trt_seconds\tapex_intensity\tapex_to_baseline\tms1_scans\tarea\tisotope_peaks\tquality_score\tstatus\treason\tms2_scan_ids\tms2_quality\tcollision_energy"
@@ -708,6 +741,7 @@ pub(crate) fn detect_with_capture(
         features: Vec::new(),
         polarity: None,
         capture,
+        ions: Vec::new(),
     };
     spectrum::read_spectra(path, &mut |scan| detector.push(scan))
         .with_context(|| format!("reading {}", path.display()))?;
@@ -716,5 +750,19 @@ pub(crate) fn detect_with_capture(
             detector.finalize(index)?;
         }
     }
-    Ok(detector.features)
+    let mut features = detector.features;
+    let forms = if detector.polarity == Some(-1) {
+        &ion_forms::NEGATIVE
+    } else {
+        &ion_forms::POSITIVE
+    };
+    let mut labels = vec![None; features.len()];
+    let ion_evidence = ion_forms::assign(&detector.ions, forms, &mut labels);
+    for (feature, label) in features.iter_mut().zip(labels) {
+        feature.ion_form = label;
+    }
+    Ok(Detection {
+        features,
+        ion_evidence,
+    })
 }
